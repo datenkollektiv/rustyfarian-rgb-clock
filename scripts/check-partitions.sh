@@ -34,6 +34,11 @@ APP_ALIGN=$((0x10000))     # app partitions additionally need 64 KiB (MMU page) 
 OTADATA_SIZE=$((0x2000))   # exactly two 4 KiB sectors, one per OTA slot
 NVS_OFFSET=$((0x9000))
 NVS_SIZE=$((0x6000))
+# The per-device PSK record (portal_psk). Both firmware tiers read it from this exact
+# offset: the ESP-IDF tier through its partition name, the esp-hal tier through a
+# PSK_OFFSET constant. A moved row would be silently ignored at boot.
+PSK_OFFSET=$((0x3a0000))
+PSK_SIZE=$((0x1000))
 # Historical floor only: the release image measured on 2026-09-26. It catches a slot
 # that was obviously never going to fit; it does NOT prove the current build fits.
 # That proof comes from scripts/check-image-size.sh against the real .bin.
@@ -145,6 +150,7 @@ declare -A required_pair=(
     [otadata]="data/ota"
     [ota_0]="app/ota_0"
     [ota_1]="app/ota_1"
+    [portal_psk]="data/undefined"
 )
 declare -A optional_pair=(
     [phy_init]="data/phy"
@@ -185,6 +191,12 @@ if [ -n "${off_of[nvs]:-}" ] && [ "${off_of[nvs]}" -ne "$NVS_OFFSET" ]; then
 fi
 if [ -n "${size_of[nvs]:-}" ] && [ "${size_of[nvs]}" -ne "$NVS_SIZE" ]; then
     err "nvs resized to $(printf '0x%x' "${size_of[nvs]}") from $(printf '0x%x' "$NVS_SIZE") — provisioned credentials would be lost"
+fi
+if [ -n "${off_of[portal_psk]:-}" ] && [ "${off_of[portal_psk]}" -ne "$PSK_OFFSET" ]; then
+    err "portal_psk moved to $(printf '0x%x' "${off_of[portal_psk]}") from $(printf '0x%x' "$PSK_OFFSET") — the PSK record is read from that offset"
+fi
+if [ -n "${size_of[portal_psk]:-}" ] && [ "${size_of[portal_psk]}" -ne "$PSK_SIZE" ]; then
+    err "portal_psk is ${size_of[portal_psk]} bytes — must be exactly $PSK_SIZE"
 fi
 
 if [ "$fail" -ne 0 ]; then

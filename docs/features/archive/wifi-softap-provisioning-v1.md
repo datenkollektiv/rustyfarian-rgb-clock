@@ -54,6 +54,9 @@ re-exported from `rustyfarian_esp_idf_network::provisioning`.
 
 ## Security stance & threat model
 
+> **Superseded by [ADR-008](../../adr/008-per-device-portal-psk-partition.md):** the portal is WPA2-PSK with a per-device PSK, and a device without a PSK opens no AP.
+> The open-AP stance below is kept for history only.
+
 The open AP (no PSK) is a **conscious tradeoff** for local, physical, first-boot setup — not a
 convenience default. The accepted boundaries:
 

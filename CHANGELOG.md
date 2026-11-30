@@ -21,6 +21,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - just: `save-image example image` writes the merged whole-flash image (IDF bootloader at 0x0, partition table, app) without touching a board, and refuses a path git would track.
 - just: `bench-flash part example` saves the image to `tmp/bench/` and flashes it onto a rustyfarian-bench part through the bench checkout's `pi-flash`, without SSH.
 - `scripts/chip-env.sh` sets `FLASH_SIZE` (`4mb` for both targets), which `save-image` needs because it cannot read the size from a chip.
+- Per-device portal PSK (ADR-008): a random 24-character WPA2 password per clock, stored in a `portal_psk` partition after `ota_1` and validated by `clock-pure`'s `portal_psk` module.
+- just: `write-portal-psk [idf|hal]` writes the PSK over USB and keeps the previous one on file until the board's read-back confirms the new record, and `write-partition-table` adds the `portal_psk` row to an existing table without touching NVS, refusing a table whose other rows differ in geometry or flags.
+- SNTP on the ESP-IDF clock: one explicit server (`NTP_SERVER`, default `ntp.clusterhat.rustbox`, a hostname or IPv4 address, validated at build time) and a build-time wall-clock floor (`SOURCE_DATE_EPOCH`, else the HEAD commit time, else 2024-01-01); the firmware logs one info line per SNTP sync (the first after link-up, then hourly) saying whether the clock reached the floor. Nothing consumes the floor yet, because this image opens no TLS session; HTTPS for DDI and mqtts will connect only past it.
+- `clock-pure` `is_wall_clock_set(now_secs, floor_secs)`.
+- just: `clock-floor-tests` (part of `verify` and `ci-test`); `ddi-bundle` sets `SOURCE_DATE_EPOCH` from the HEAD commit time when unset.
 
 ### Changed
 
@@ -44,6 +49,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The ESP-IDF firmware enables `rustyfarian-esp-idf-network` features `wifi`, `mqtt` and `provisioning` only; the default build carries no OTA code.
 - `rustyfarian-esp-idf-network`, `rustyfarian-esp-hal-network` and `juggler` `0.7.0` → `0.8.0` from crates.io, which carries the DDI client; no git or path dependency is left.
 - just: `clippy` takes a chip target like `check` (e.g. `just clippy idf_c3_rgb_clock`); `verify-fw` still lints the C6.
+- The SoftAP portal is WPA2-PSK on both tiers instead of an open AP (ADR-008).
+  - A device without a `portal_psk` record opens no AP: it logs one ERROR line, shows the red pulse on the ring, and skips the BOOT re-entry prompt.
+  - Recovery is over USB only.
+- Existing lab clocks need `just write-partition-table` once on ESP-IDF, then `just write-portal-psk`; the esp-hal tier needs only `just write-portal-psk hal`.
 
 ### Removed
 

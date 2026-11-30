@@ -28,6 +28,9 @@ chip_env="$("$SCRIPT_DIR/hal-chip-env.sh" "$chip")"
 eval "$chip_env"
 elf="$hal_dir/$HAL_TARGET/release/rustyfarian-esp-hal-rgb-clock"
 
+# The default table's app spans the portal PSK sector; refuse an image that would reach it.
+"$SCRIPT_DIR/check-hal-image-size.sh" "$chip" "$hal_dir"
+
 bootloader_args=()
 bl="$(find_idf_bootloader "$IDF_TARGET" "$idf_dir")"
 if [ -n "$bl" ]; then

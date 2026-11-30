@@ -1,5 +1,5 @@
 use anyhow::Result;
-use clock_app::{pulse_effect, RingPort};
+use clock_app::{no_psk_pulse_effect, pulse_effect, RingPort};
 use clock_pure::{LED_COUNT, PROVISION_FRAME_DELAY_MS};
 use rgb::RGB8;
 use rustyfarian_esp_idf_ws2812::Ws2812Rmt;
@@ -38,13 +38,36 @@ impl RingPort for IdfRing {
 ///
 /// # Returns
 /// A join handle for the indicator thread
-pub fn run_provisioning_animation(mut ring: IdfRing) -> std::thread::JoinHandle<()> {
+pub fn run_provisioning_animation(ring: IdfRing) -> std::thread::JoinHandle<()> {
+    run_pulse(ring, "amber", pulse_effect)
+}
+
+/// Runs the "no portal PSK" indicator in a background thread.
+///
+/// Pulses the full clock ring slowly red, the red twin of the amber pairing pulse,
+/// while the firmware parks because no portal PSK is written.
+/// The thread owns the ring and runs forever.
+///
+/// # Arguments
+/// * `ring` - The clock ring, moved into the thread
+///
+/// # Returns
+/// A join handle for the indicator thread
+pub fn run_no_psk_animation(ring: IdfRing) -> std::thread::JoinHandle<()> {
+    run_pulse(ring, "red, no portal PSK", no_psk_pulse_effect)
+}
+
+fn run_pulse(
+    mut ring: IdfRing,
+    label: &'static str,
+    build: fn() -> Option<ferriswheel::PulseEffect>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use esp_idf_hal::delay::FreeRtos;
 
-        log::info!("Starting provisioning indicator (amber pulse)");
+        log::info!("Starting provisioning indicator ({label} pulse)");
 
-        let Some(mut pulse) = pulse_effect() else {
+        let Some(mut pulse) = build() else {
             log::error!("Failed to create provisioning pulse effect");
             return;
         };

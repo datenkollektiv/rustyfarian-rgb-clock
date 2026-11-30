@@ -13,9 +13,10 @@ set -euo pipefail
 # DRY_RUN=1 prints the commands that would touch the device and runs none of them.
 #
 # --save-image <image> flashes nothing: it writes the merged whole-flash image
-# (IDF bootloader at 0x0, partition table at 0x8000, app at ota_0, 0xFF-padded to
-# FLASH_SIZE from chip-env.sh) to <image>, with the same bootloader, partition table
-# and app arguments as the flash. No port is resolved and no board is probed; the
+# (IDF bootloader at 0x0, partition table at 0x8000, app at ota_0) to <image>, not
+# padded to FLASH_SIZE (`--skip-padding`): a padded 4 MB image would overwrite the
+# portal_psk sector at 0x3a0000 with 0xFF on every bench flash. Same bootloader,
+# partition table and app arguments as the flash. No port is resolved and no board is probed; the
 # remote bench reads the chip from the image's bootloader header instead.
 # A flag, not an environment variable: a variable left in the shell or `.env` would
 # turn `just flash-baseline` into erase-then-save, leaving the board blank.
@@ -82,7 +83,7 @@ if [ -n "$save" ]; then
     fi
     printf 'Saving the merged image of %s (%s, %s flash) with IDF bootloader %s to %s...\n' \
         "$example" "$MCU" "$FLASH_SIZE" "$bl" "$save"
-    run espflash save-image --chip "$MCU" --merge --flash-size "$FLASH_SIZE" "${image_args[@]}" "$app" "$save"
+    run espflash save-image --chip "$MCU" --merge --skip-padding --flash-size "$FLASH_SIZE" "${image_args[@]}" "$app" "$save"
     if [ "$dry_run" != "1" ] && [ ! -s "$save" ]; then
         printf 'Error: espflash save-image left no image at %s.\n' "$save" >&2
         exit 1

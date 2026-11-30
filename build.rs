@@ -1,3 +1,5 @@
+#[path = "build_support/clock_floor.rs"]
+mod clock_floor;
 #[path = "build_support/tick_topic.rs"]
 mod tick_topic;
 
@@ -75,6 +77,63 @@ fn main() {
         println!("cargo:warning=TICK_TOPIC_OVERRIDE in effect: this image subscribes to \"{tick_topic}\", not \"tick\" (OTA demo only)");
     }
     println!("cargo:rustc-env=TICK_TOPIC={tick_topic}");
+
+    // The wall-clock floor: a clock below it is treated as unset, so TLS never trusts a
+    // time that predates this build. `SOURCE_DATE_EPOCH` (release bundles set it), else the
+    // HEAD commit time, else a fixed fallback with a warning. Resolution lives in
+    // `build_support/clock_floor.rs` so `just clock-floor-tests` can unit-test it.
+    println!("cargo:rerun-if-changed=build_support/clock_floor.rs");
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let git_path = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let head_ref = git_path(&["symbolic-ref", "-q", "HEAD"]);
+    let mut watched = vec![git_path(&["rev-parse", "--git-path", "HEAD"])];
+    if let Some(r) = &head_ref {
+        watched.push(git_path(&["rev-parse", "--git-path", r]));
+    }
+    for p in watched.into_iter().flatten() {
+        if std::path::Path::new(&p).exists() {
+            println!("cargo:rerun-if-changed={p}");
+        }
+    }
+    let source_date_epoch = std::env::var("SOURCE_DATE_EPOCH").ok();
+    let commit_time = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%ct", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let floor = clock_floor::resolve(
+        source_date_epoch.as_deref(),
+        commit_time.as_deref(),
+        now_secs,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    if floor.used_fallback {
+        println!(
+            "cargo:warning=no SOURCE_DATE_EPOCH and no commit time: the clock floor falls back to 2024-01-01; set SOURCE_DATE_EPOCH for a release image"
+        );
+    }
+    println!("cargo:rustc-env=CLOCK_FLOOR_SECS={}", floor.secs);
+
+    // The SNTP server, baked by `env!` in main.rs. The trimmed value is re-emitted so the
+    // guard and the use site see the same string.
+    println!("cargo:rerun-if-env-changed=NTP_SERVER");
+    let ntp_raw = std::env::var("NTP_SERVER").ok();
+    let ntp_server =
+        clock_floor::resolve_ntp_server(ntp_raw.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+    println!("cargo:rustc-env=NTP_SERVER={ntp_server}");
 
     // The DDI server the lab image polls, baked by `env!` in `src/ota/mod.rs`. Required
     // only for `ddi-lab`, so the default build needs no `.env` entry. The trimmed value is

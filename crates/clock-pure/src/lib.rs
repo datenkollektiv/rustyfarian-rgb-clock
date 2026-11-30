@@ -6,6 +6,8 @@
 //! and color manipulation utilities. It has no ESP or embedded dependencies,
 //! making it fully testable on any platform.
 
+pub mod portal_psk;
+
 /// RGB color representation as (r, g, b) tuple.
 pub type Rgb = (u8, u8, u8);
 
@@ -201,6 +203,14 @@ pub const PROVISION_MIN_BRIGHTNESS: u8 = 5;
 pub const PROVISION_MAX_BRIGHTNESS: u8 = 60;
 /// Delay between provisioning pulse frames, in milliseconds.
 pub const PROVISION_FRAME_DELAY_MS: u32 = 30;
+/// Red color of the "no portal PSK" fault pulse, the red twin of [`PROVISION_COLOR`].
+pub const NO_PSK_COLOR: Rgb = (255, 0, 0);
+/// "No portal PSK" pulse speed, slower than [`PROVISION_PULSE_SPEED`].
+pub const NO_PSK_PULSE_SPEED: u8 = 1;
+/// "No portal PSK" pulse minimum brightness.
+pub const NO_PSK_MIN_BRIGHTNESS: u8 = PROVISION_MIN_BRIGHTNESS;
+/// "No portal PSK" pulse maximum brightness.
+pub const NO_PSK_MAX_BRIGHTNESS: u8 = PROVISION_MAX_BRIGHTNESS;
 
 /// Maximum accepted tick payload length in bytes.
 ///
@@ -470,6 +480,15 @@ pub fn encode_tick_ms(since_boot_ms: u64) -> u32 {
 #[must_use]
 pub fn tick_is_fresh(now_ms: u64, last_tick_ms: u32, window_ms: u64) -> bool {
     last_tick_ms != 0 && now_ms.saturating_sub(u64::from(last_tick_ms)) <= window_ms
+}
+
+/// Whether the wall clock (Unix seconds) has reached the build-time `floor_secs`.
+///
+/// A clock below the floor is the unset epoch-near default or a stale value, so TLS
+/// certificate dates cannot be judged against it.
+#[must_use]
+pub const fn is_wall_clock_set(now_secs: u64, floor_secs: u64) -> bool {
+    now_secs >= floor_secs
 }
 
 /// Returns the trimmed `value` when it is set and non-blank, else `fallback`.
@@ -1277,6 +1296,23 @@ mod tick_tests {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn wall_clock_floor_table() {
+        const FLOOR: u64 = 1_704_067_200;
+        let cases = [
+            (0, false),
+            (1, false),
+            (FLOOR - 1, false),
+            (FLOOR, true),
+            (FLOOR + 1, true),
+            (u64::MAX, true),
+        ];
+        for (now, expected) in cases {
+            assert_eq!(is_wall_clock_set(now, FLOOR), expected, "now={now}");
+        }
+        assert!(is_wall_clock_set(0, 0));
     }
 
     #[test]

@@ -12,7 +12,8 @@ use core::fmt::Debug;
 use core::pin::pin;
 
 use clock_pure::{
-    parse_tick, render_tick_mode, ClockColors, RenderMode, TickTime, LED_COUNT, PROVISION_COLOR,
+    parse_tick, render_tick_mode, ClockColors, RenderMode, TickTime, LED_COUNT, NO_PSK_COLOR,
+    NO_PSK_MAX_BRIGHTNESS, NO_PSK_MIN_BRIGHTNESS, NO_PSK_PULSE_SPEED, PROVISION_COLOR,
     PROVISION_MAX_BRIGHTNESS, PROVISION_MIN_BRIGHTNESS, PROVISION_PULSE_SPEED, RAINBOW_BRIGHTNESS,
     RAINBOW_FRAME_DELAY_MS, RAINBOW_SPEED,
 };
@@ -103,6 +104,22 @@ pub fn pulse_effect() -> Option<PulseEffect> {
         pulse
             .with_min_brightness(PROVISION_MIN_BRIGHTNESS)
             .with_max_brightness(PROVISION_MAX_BRIGHTNESS),
+    )
+}
+
+/// Builds the slow red "no portal PSK" pulse, or `None` when the effect cannot be constructed.
+#[must_use]
+pub fn no_psk_pulse_effect() -> Option<PulseEffect> {
+    let pulse = PulseEffect::new(LED_COUNT)
+        .and_then(|p| {
+            p.with_color(RGB8::new(NO_PSK_COLOR.0, NO_PSK_COLOR.1, NO_PSK_COLOR.2))
+                .with_speed(NO_PSK_PULSE_SPEED)
+        })
+        .ok()?;
+    Some(
+        pulse
+            .with_min_brightness(NO_PSK_MIN_BRIGHTNESS)
+            .with_max_brightness(NO_PSK_MAX_BRIGHTNESS),
     )
 }
 
@@ -520,5 +537,6 @@ mod tests {
     fn effect_builders_construct() {
         assert!(rainbow_effect().is_some());
         assert!(pulse_effect().is_some());
+        assert!(no_psk_pulse_effect().is_some());
     }
 }

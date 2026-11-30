@@ -34,6 +34,7 @@ timeline
               : Soft hands — opt-in render mode spilling each hand across its two adjacent LEDs, sharp stays default (feature-doc) (in progress)
               : Hand shapes v2 — retained clock/config MQTT message sets mode, glow width, second-hand comet tail and brightness at runtime (feature-doc) (in progress)
               : DDI client — firmware updates from the fleet's DDI server through the upstream client, lab image as a build feature, MQTT OTA removed (ADR-007) (feature-doc) (in progress)
+              : Secure path — the fleet image talks TLS only on both tiers: SNTP with a build-time clock floor, DDI over HTTPS, mqtts tick and nudge, WPA2 portal AP with a per-device PSK (feature-doc)
 
     Near term : README refresh — drop led-effects row, add Wokwi prose section
               : Write docs/architecture.md — threading model, MQTT callback, MqttBuilder subscriptions
