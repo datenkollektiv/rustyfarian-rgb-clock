@@ -39,6 +39,12 @@ export WOKWI_CLI_TOKEN=your_token_here
 wokwi-cli --scenario wokwi/test-startup.yaml
 ```
 
+## Unprovisioned Boot
+
+The CI image has no `portal_psk` record (ADR-008), so an unprovisioned boot logs one `No portal PSK` ERROR line and parks with no portal.
+The scenario rework waits for that line as its `wait-serial` contract.
+CI never injects a PSK, so until the rework lands the `wokwi` job stays red on purpose.
+
 ## Screenshots
 
 Test runs produce screenshots in the `screenshots/` directory.

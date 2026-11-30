@@ -121,12 +121,12 @@ run_case() {
 
 run_case "C6 image: chip, 4mb flash, partition table, IDF bootloader and app" \
     0 "Saving the merged image of idf_c6_rgb_clock" \
-    "save-image --chip esp32c6 --merge --flash-size 4mb --partition-table partitions.csv --bootloader $bl --ignore-app-descriptor $c6_app $out" \
+    "save-image --chip esp32c6 --merge --skip-padding --flash-size 4mb --partition-table partitions.csv --bootloader $bl --ignore-app-descriptor $c6_app $out" \
     yes -- "$SCRIPT_DIR/flash-image.sh" --save-image "$out" idf_c6_rgb_clock "$bl"
 
 run_case "C3 image: esp32c3 chip, riscv32imc app, 4mb flash" \
     0 "Saving the merged image of idf_c3_rgb_clock" \
-    "save-image --chip esp32c3 --merge --flash-size 4mb --partition-table partitions.csv --bootloader $bl --ignore-app-descriptor $c3_app $out" \
+    "save-image --chip esp32c3 --merge --skip-padding --flash-size 4mb --partition-table partitions.csv --bootloader $bl --ignore-app-descriptor $c3_app $out" \
     yes -- "$SCRIPT_DIR/flash-image.sh" --save-image "$out" idf_c3_rgb_clock "$bl"
 
 stage_ports 2
@@ -136,7 +136,7 @@ run_case "saving needs no port, even with several boards attached" \
 stage_ports 0
 
 run_case "dry run prints the save command and calls no espflash" \
-    0 "[dry-run] would run: espflash save-image --chip esp32c6 --merge --flash-size 4mb" "-" \
+    0 "[dry-run] would run: espflash save-image --chip esp32c6 --merge --skip-padding --flash-size 4mb" "-" \
     no -- env DRY_RUN=1 "$SCRIPT_DIR/flash-image.sh" --save-image "$out" idf_c6_rgb_clock "$bl"
 
 rm -f "$bl"

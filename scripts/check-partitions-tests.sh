@@ -47,6 +47,9 @@ CASES=(
     "bad-malformed-hex.csv|fail|is not a decimal, 0x-hex, or K/M-suffixed value"
     "bad-overlap.csv|fail|overlaps"
     "bad-past-flash-end.csv|fail|past the"
+    "bad-psk-missing.csv|fail|missing required partition: portal_psk"
+    "bad-psk-moved.csv|fail|portal_psk moved to 0x3b0000 from 0x3a0000"
+    "bad-psk-overlap.csv|fail|portal_psk at 0x3a0000 overlaps ota_1"
 )
 
 failures=0

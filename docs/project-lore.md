@@ -52,6 +52,11 @@ Fix: ensure both crates resolve to the same `pennant` source and version. When `
 Cargo's `[patch]` mechanism uses the source URL as the section key.
 If the key is wrong, Cargo silently uses the published crates.io version instead of the local sibling repo and emits "patch was not used in the crate graph" warnings — local dev patches have no effect without a clear error.
 
+**A `tmp/` subdirectory inherits the repo-root `.cargo/config.toml`, including its `[patch]` entries, and cannot remove them.**
+Cargo merges every `.cargo/config.toml` from the working directory up to the filesystem root, so a scratch project under `tmp/` also gets `build.target`, `[env]` and `[unstable]` from the repo root.
+A deeper config can repoint a patch entry to another path, but no syntax deletes it, so a build in `tmp/` still uses the sibling repo while the root patch is set.
+Fix: build scratch variants in place and restore the files afterwards, or work outside the repo tree; `cargo -Zunstable-options config get patch` shows the merged value (verified 2026-11-29).
+
 **`cargo deny` flags advisories on crates this firmware never compiles, because it scans the whole `Cargo.lock`, not the enabled-feature graph.**
 `RUSTSEC-2023-0089` (`atomic-polyfill` unmaintained) fails `just deny` even though it sits behind the network crate's `lora` feature (`atomic-polyfill → heapless 0.7 → lorawan-device → juggler`), which we never enable (`features = ["wifi", "mqtt", "provisioning"]`).
 `Cargo.lock` records feature-gated-off optional deps, and cargo-deny checks the full lockfile.
@@ -67,6 +72,11 @@ Verify the wave without the local `[patch]` redirects too (comment them out, reb
 **The macOS RAM disk at `/Volumes/RustBuilds` is shared by every rustyfarian project, so another repo's ESP-IDF target (several GiB each) can fill it and fail this build with `No space left on device (os error 28)`.**
 The error surfaces as unrelated `could not compile core`/linker failures, and a toolchain bump rebuilds everything, so it usually hits during upgrades.
 Check with `df -h /Volumes/RustBuilds` and `du -sh /Volumes/RustBuilds/targets/*/*`; build on disk meanwhile with `just --set idf_dir target <recipe>`, or remount a bigger RAM disk (24 GiB fits the full rgb-clock build with room to spare).
+
+**`just clean-idf` cleans only the target `idf_dir` resolves to in that run, so an IDF tree built with the RAM disk off survives a clean while the RAM disk is mounted.**
+`idf_dir` is the RAM disk path when it is mounted and `target` otherwise, and `RUSTBUILDS_RAMDISK=/nonexistent` also selects `target`.
+After a T17 overlay measurement built in `./target`, `just clean-idf` removed nothing there, and HTTPS, MQTT SSL and `HAVE_TIME_DATE` stayed on in its `out/sdkconfig`, ready for the next on-disk build (2026-11-29).
+Fix: clean the target the build used, e.g. `just --set idf_dir target clean-idf`, and check `out/sdkconfig` under `esp-idf-sys-*/` afterwards.
 
 **RustRover's Cargo run configurations do not build what `just build` builds: they skip `.env` and use a different ESP-IDF tool install.**
 `ESP_IDF_TOOLS_INSTALL_DIR` comes from `.cargo/config.toml` `[env]` (`global`) in the IDE, but the justfile exports `workspace` when the RAM disk is unmounted, and both write to `./target`.
@@ -132,6 +142,24 @@ Fix: give such jobs `RUSTUP_TOOLCHAIN: stable` (the `wokwi` job has it since 202
 So an IDF bump in `.cargo/config.toml` alone leaves CI building the old IDF, while the cache key, which hashes that file, still changes.
 The tools dir does not leak: the justfile's `export ESP_IDF_TOOLS_INSTALL_DIR` overrides the action for every `just` recipe.
 Fix: bump `IDF_VERSION` in `.github/workflows/rust.yml` together with `ESP_IDF_VERSION` in `.cargo/config.toml`.
+
+**A throwaway `[patch]` to a crate extracted under `tmp/` fails with `` `workspace.package.version` was not defined ``, because Cargo makes it a member of this workspace.**
+Path dependencies inside the workspace directory join it implicitly, so `version.workspace = true` resolves against our root, not the extracted crate's own workspace.
+Fix: add `exclude = ["tmp"]` to `[workspace]` for the run, and restore `Cargo.toml` and `Cargo.lock` afterwards.
+With `-Zbuild-std`, Cargo also prints `patch … was not used in the crate graph` for every config `[patch]` entry even when the patch applies; trust the `Compiling <crate> (<path>)` lines instead (T17, 2026-11-29).
+
+**Turning on `CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS` and `CONFIG_MQTT_TRANSPORT_SSL` adds only about 3.6 KiB, because mbedTLS and esp-tls are already linked with both off.**
+Measured on the `ddi-lab` image with network `1976609` (2026-11-29): C3 1,641,232 bytes and C6 1,721,856 bytes with `CONFIG_MBEDTLS_HAVE_TIME_DATE=y` as well, both inside the 0x1c0000 slots.
+To measure a Kconfig variant without editing `sdkconfig.defaults`, set `ESP_IDF_SDKCONFIG_DEFAULTS="<abs>/sdkconfig.defaults;<abs>/tmp/<overlay>"`; the shell value beats the non-`force` `[env]` entry, and later files win.
+Check the result in `out/sdkconfig` under `esp-idf-sys`'s build directory.
+
+**espflash 4.6.0 panics on a custom data subtype in `partitions.csv` (`0x40`, `0x99`), so every recipe that passes `--partition-table` breaks, not only the one being edited.**
+ESP-IDF accepts those subtypes, which hides the problem until the next `just flash` or `save-image`.
+Fix: use a named subtype espflash parses, such as `undefined` (0x06), and look the partition up by label; `just partition-espflash-check` round-trips the table through espflash in `verify` (ADR-008, 2026-11-30).
+
+**The repo's `.sops.yaml` encrypts only YAML keys matching `^(.*_)?(key|pass|password|token|secret)$`, so a secret under any other key name is stored in plain text without a warning.**
+A key such as `ap_password_previous` or `psk` would land unencrypted in `shared-secrets/`, which is safe only because the directory is git-ignored.
+Fix: name every secret key to match the regex (`ap_password`, `pending_password`), and keep non-secret fields such as `device_id` deliberately outside it.
 
 ---
 
@@ -244,6 +272,19 @@ Fix: `just monitor-log tmp/<name>.log` runs `espflash monitor --non-interactive`
 Presses and resets made after that never reach the file, and an unchanged log reads like a failed test (bug 003, 2026-10-30).
 Fix: before trusting a missing line, check `pgrep -fl espflash` and the recipe's stderr; restart the capture (it resets the board once).
 Pipe the file through a timestamping `tail -F` to measure boot windows, since `espflash` prints no host time.
+
+**The esp-hal flash path uses espflash's default partition table, whose app partition runs from `0x10000` to the end of flash (4,128,768 bytes on 4 MB), so it covers the `portal_psk` sector at `0x3a0000`.**
+The table therefore never stops a large esp-hal image from overwriting the PSK record, and a PSK write could corrupt such an image.
+Fix: `scripts/check-hal-image-size.sh` (run by `just flash-hal`, alone as `just image-check-hal`) refuses an image that would reach `0x3a0000`; espflash's `App/part. size` line shows the default partition size (2026-12-01).
+
+---
+
+## Host Script Tests
+
+**A test fake that rewrites a shared executable in place (`cat > file`) hands a truncated, empty script to any concurrent run that executes it mid-rewrite.**
+In `portal-psk-tests.sh` the four-run lock race made the fake `cargo` rebuild the fake encoder while other runs used it, so about one run in eight got a 0-byte sector ("did not produce a 4096-byte sector"), and only intermittently.
+Eight full suite runs never reproduced it; a direct stress loop of 12 concurrent rebuild-and-run pairs did (47 of 360).
+Fix: write the fake to a temporary file beside the target and `mv -f` it into place, so a running process keeps a complete file (2026-12-01).
 
 ---
 

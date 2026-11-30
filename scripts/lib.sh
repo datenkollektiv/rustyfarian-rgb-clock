@@ -45,3 +45,36 @@ find_idf_bootloader() {
         printf '%s\n' "${candidates[0]}"
     fi
 }
+
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# board_mac
+# Prints the MAC that `espflash board-info` reports on the port scripts/espflash.sh picks.
+board_mac() {
+    "$LIB_DIR/espflash.sh" --require-port board-info | sed -n 's/^MAC address:[[:space:]]*//p'
+}
+
+# pin_board
+# Resolves the serial port once and exports it as ESPFLASH_PORT, so every later
+# scripts/espflash.sh call in this run reaches the same port instead of detecting again,
+# and records the board's MAC in PINNED_MAC. Returns 1 without a unique port or a MAC.
+pin_board() {
+    local port
+    port="$("$LIB_DIR/detect-port.sh")"
+    if [ -z "$port" ]; then
+        printf 'Error: no unique serial port detected; set ESPFLASH_PORT or detach the other boards.\n' >&2
+        return 1
+    fi
+    export ESPFLASH_PORT="$port"
+    PINNED_MAC="$(board_mac)" || return 1
+    [ -n "$PINNED_MAC" ]
+}
+
+# same_board
+# Returns 0 when the pinned port still answers with PINNED_MAC, so a board swapped
+# mid-run is caught before anything is written to it.
+same_board() {
+    local now
+    now="$(board_mac)" || return 1
+    [ -n "$now" ] && [ "$now" = "${PINNED_MAC:-}" ]
+}

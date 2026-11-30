@@ -16,6 +16,7 @@
 #![no_main]
 
 use clock_app::{ClockAppConfig, RingPort};
+use clock_pure::portal_psk::{parse_psk_record, RECORD_LEN};
 use core::convert::Infallible;
 use embassy_executor::Spawner;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
@@ -68,6 +69,9 @@ const DEFAULT_MQTT_PORT: &str = "1883";
 /// never uses NVS otherwise. See docs/features/esp-hal-clock-v1.md.
 const STORE_OFFSET: u32 = 0x9000;
 const STORE_SIZE: u32 = 0x6000;
+/// Per-device portal PSK sector: the `portal_psk` row of `partitions.csv` (ADR-008).
+/// Written over USB by `just write-portal-psk hal`; the hal image only reads it.
+const PSK_OFFSET: u32 = 0x3a_0000;
 
 /// Heap for the Wi-Fi radio buffers and the provisioning session.
 const HEAP_SIZE: usize = 72 * 1024;
@@ -113,6 +117,8 @@ const HANDS_RAW: Option<&str> = option_env!("CLOCK_HANDS");
 enum RingMode {
     Rainbow,
     Pairing,
+    /// Slow red pulse: no portal PSK is written, so the portal stays closed.
+    NoPsk,
     Connecting,
     /// One finished frame from the shared clock app.
     Frame([RGB8; LED_COUNT]),
@@ -154,10 +160,17 @@ async fn run_rainbow(ring: &mut Ring) -> RingMode {
     }
 }
 
-/// Runs the amber provisioning pulse until another mode is requested.
-async fn run_pairing(ring: &mut Ring) -> RingMode {
-    let Some(mut pulse) = clock_app::pulse_effect() else {
-        log::warn!("Provisioning pulse setup failed");
+/// Runs a provisioning-style pulse until another mode is requested.
+///
+/// `no_psk` picks the red no-PSK pulse over the amber pairing pulse; the label names it in the logs.
+async fn run_pulse(ring: &mut Ring, no_psk: bool) -> RingMode {
+    let (effect, label) = if no_psk {
+        (clock_app::no_psk_pulse_effect(), "No-PSK")
+    } else {
+        (clock_app::pulse_effect(), "Provisioning")
+    };
+    let Some(mut pulse) = effect else {
+        log::warn!("{label} pulse setup failed");
         return RING_MODE.wait().await;
     };
     let mut buffer = [RGB8::default(); LED_COUNT];
@@ -169,7 +182,7 @@ async fn run_pairing(ring: &mut Ring) -> RingMode {
             return next;
         }
         if let Err(e) = pulse.update(&mut buffer) {
-            log::warn!("Provisioning pulse update failed: {:?}", e);
+            log::warn!("{label} pulse update failed: {:?}", e);
             return RING_MODE.wait().await;
         }
         show(ring, &buffer);
@@ -196,7 +209,8 @@ async fn ring_task(mut ring: Ring) -> ! {
     loop {
         mode = match mode {
             RingMode::Rainbow | RingMode::Connecting => run_rainbow(&mut ring).await,
-            RingMode::Pairing => run_pairing(&mut ring).await,
+            RingMode::Pairing => run_pulse(&mut ring, false).await,
+            RingMode::NoPsk => run_pulse(&mut ring, true).await,
             RingMode::Frame(pixels) => {
                 show(&mut ring, &pixels);
                 RING_MODE.wait().await
@@ -249,6 +263,28 @@ fn halt() -> ! {
 fn reboot_after_error() -> ! {
     esp_hal::delay::Delay::new().delay_millis(REBOOT_DELAY_MS);
     esp_hal::system::software_reset()
+}
+
+/// Word-aligned, so `read_nor` reads straight into it without a sector-sized stack copy.
+#[repr(align(4))]
+struct PskBuf([u8; RECORD_LEN]);
+
+/// Reads and validates the portal PSK record from flash.
+///
+/// Runs before the store takes `flash`. The buffer lives in `buf`, which is never
+/// formatted; no log line carries key bytes. `None` means the portal stays closed.
+fn read_portal_psk(flash: &mut FlashStorage<'_>, buf: &'static mut PskBuf) -> Option<&'static str> {
+    if let Err(e) = flash.read_nor(PSK_OFFSET, &mut buf.0) {
+        log::error!("Portal PSK read failed: {:?}", e);
+        return None;
+    }
+    match parse_psk_record(&buf.0) {
+        Ok(psk) => Some(psk),
+        Err(e) => {
+            log::debug!("Portal PSK record rejected: {}", e);
+            None
+        }
+    }
 }
 
 /// Polls BOOT for up to `BOOT_WINDOW_MS`; true once a low read survives the debounce.
@@ -316,7 +352,16 @@ async fn main(spawner: Spawner) {
         LED_COUNT
     );
 
-    let flash = FlashStorage::new(peripherals.FLASH);
+    let mut flash = FlashStorage::new(peripherals.FLASH);
+    // Read before the store takes `flash`. Without a PSK there is no portal: the BOOT
+    // prompt is skipped and the re-entry gate answers `None`.
+    static PSK_BUF: StaticCell<PskBuf> = StaticCell::new();
+    let psk = read_portal_psk(&mut flash, PSK_BUF.init(PskBuf([0; RECORD_LEN])));
+    if psk.is_none() {
+        log::error!(
+            "No portal PSK: the portal stays closed; run `just write-portal-psk hal` over USB"
+        );
+    }
     let mut store = match ProvisioningStore::open(flash, STORE_OFFSET, STORE_SIZE) {
         Ok(s) => s,
         Err(e) => {
@@ -326,12 +371,23 @@ async fn main(spawner: Spawner) {
     };
     // The hook runs before the store is read, so a re-entry answer never loads the record.
     // `load` alone: the config is ~1.3 KiB, so it is moved, never cloned.
-    log::info!(
-        "Re-entry: press BOOT within {} ms to reopen the portal (hold {} ms to factory-reset)",
-        BOOT_WINDOW_MS,
-        BOOT_HOLD_MS
-    );
-    let gate = match gate_reentry(|| boot_button_reentry(peripherals.GPIO9), || store.load()) {
+    if psk.is_some() {
+        log::info!(
+            "Re-entry: press BOOT within {} ms to reopen the portal (hold {} ms to factory-reset)",
+            BOOT_WINDOW_MS,
+            BOOT_HOLD_MS
+        );
+    }
+    let gate = match gate_reentry(
+        || {
+            if psk.is_some() {
+                boot_button_reentry(peripherals.GPIO9)
+            } else {
+                ReentryRequest::None
+            }
+        },
+        || store.load(),
+    ) {
         Ok(gate) => gate,
         Err(e) => {
             log::error!("Failed to read the provisioning store: {:?}", e);
@@ -404,10 +460,16 @@ async fn main(spawner: Spawner) {
             };
             run_station(spawner, handle, &cfg).await;
         }
-        None => {
-            RING_MODE.signal(RingMode::Pairing);
-            run_portal(spawner, peripherals.WIFI, store).await;
-        }
+        None => match psk {
+            Some(psk) => {
+                RING_MODE.signal(RingMode::Pairing);
+                run_portal(spawner, peripherals.WIFI, store, psk).await;
+            }
+            None => {
+                RING_MODE.signal(RingMode::NoPsk);
+                park().await
+            }
+        },
     }
 }
 
@@ -515,11 +577,15 @@ async fn run_portal(
     spawner: Spawner,
     wifi: WIFI<'static>,
     store: ProvisioningStore<FlashStorage<'static>>,
+    psk: &str,
 ) {
+    // WPA2 AP with the per-device PSK (ADR-008). Never format `PortalConfig` or
+    // `PortalPlan` with `{:?}`: upstream derives `Debug` on them and the output would
+    // carry the PSK.
     let portal_config = PortalConfig {
         ssid_prefix: AP_SSID_PREFIX,
         ssid_override: None,
-        ap_password: None,
+        ap_password: Some(psk),
         channel: AP_CHANNEL,
         device_name: DeviceName::Fixed(DEVICE_NAME),
         firmware_version: env!("CARGO_PKG_VERSION"),

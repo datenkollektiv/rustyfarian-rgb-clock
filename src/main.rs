@@ -5,13 +5,16 @@ mod rgb_clock;
 use crate::rgb_clock::IdfRing;
 use anyhow::Context;
 use clock_app::ClockAppConfig;
-use clock_pure::{parse_hands, prefill_or, ClockColors};
+use clock_pure::portal_psk::{parse_psk_record, RECORD_LEN};
+use clock_pure::{is_wall_clock_set, parse_hands, prefill_or, ClockColors};
 use esp_idf_hal::delay::FreeRtos;
 use esp_idf_hal::gpio::{InputPin, PinDriver, Pull};
 use esp_idf_hal::modem::Modem;
 use esp_idf_hal::peripherals::Peripherals;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
+use esp_idf_svc::partition::EspPartition;
+use esp_idf_svc::sntp::{EspSntp, OperatingMode, SntpConf, SyncMode};
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, QoS};
 use rustyfarian_esp_idf_network::provisioning::{
     run_wifi_mqtt_portal, BootConfig, DeviceName, PortalConfig, PortalDefaults, PortalOutcome,
@@ -20,6 +23,7 @@ use rustyfarian_esp_idf_network::provisioning::{
 };
 use rustyfarian_esp_idf_network::wifi::WiFiManager;
 use rustyfarian_esp_idf_ws2812::Ws2812Rmt;
+use std::ffi::CStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +33,16 @@ use embassy_time_queue_utils as _;
 /// Time source topic, `tick` unless a demo lab image was built with
 /// `TICK_TOPIC_OVERRIDE` (see `build.rs`) to fail its health check on purpose.
 const MQTT_TOPIC: &str = env!("TICK_TOPIC");
+
+/// SNTP server, `ntp.clusterhat.rustbox` unless `NTP_SERVER` is set (validated and trimmed
+/// in `build.rs`; the use site trims again so guard and use agree).
+const NTP_SERVER: &str = env!("NTP_SERVER");
+
+/// The wall-clock floor in Unix seconds, from `build.rs` (`SOURCE_DATE_EPOCH`, the HEAD
+/// commit time, or 2024-01-01). A parse failure cannot happen; it would read as "never set".
+fn clock_floor_secs() -> u64 {
+    env!("CLOCK_FLOOR_SECS").trim().parse().unwrap_or(u64::MAX)
+}
 
 /// SoftAP SSID prefix; the network crate appends the AP MAC's last two bytes as
 /// `Rustyfarian-XXXX`. Also documented in `docs/features/archive/wifi-softap-provisioning-v1.md`.
@@ -52,6 +66,8 @@ const BOOT_WINDOW_MS: u64 = 2000;
 const BOOT_DEBOUNCE_MS: u32 = 20;
 /// Poll interval for the BOOT window and while BOOT is held.
 const BOOT_POLL_MS: u32 = 20;
+/// Label of the per-device portal PSK partition (`partitions.csv`).
+const PORTAL_PSK_LABEL: &CStr = c"portal_psk";
 
 fn main() -> anyhow::Result<()> {
     // The DDI health dwell and failure deadline are measured from here: the
@@ -113,12 +129,38 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
     // STA boot; only the portal path claims it.
     // See docs/features/archive/wifi-softap-provisioning-v1.md.
     let gpio9 = peripherals.pins.gpio9;
-    log::info!(
-        "Re-entry: press BOOT now (within {BOOT_WINDOW_MS} ms) to reopen the portal (hold {BOOT_HOLD_MS} ms to factory-reset)"
-    );
+    // The portal PSK is read before the BOOT prompt: without one there is no portal,
+    // so the prompt would promise a re-entry that cannot happen.
+    let mut psk_buf = [0u8; RECORD_LEN];
+    let psk = match read_portal_psk(&mut psk_buf) {
+        PskRead::Ok(psk) => Some(psk),
+        PskRead::NoPartition => {
+            log::error!(
+                "No portal PSK: the flash has no `portal_psk` partition, so the portal stays closed; run `just write-partition-table`, then `just write-portal-psk`"
+            );
+            None
+        }
+        PskRead::NoRecord => {
+            log::error!(
+                "No portal PSK: the `portal_psk` partition holds no valid record, so the portal stays closed; run `just write-portal-psk`"
+            );
+            None
+        }
+    };
+    if psk.is_some() {
+        log::info!(
+            "Re-entry: press BOOT now (within {BOOT_WINDOW_MS} ms) to reopen the portal (hold {BOOT_HOLD_MS} ms to factory-reset)"
+        );
+    }
     let loaded = WifiMqttBoot::load_with_reentry(
         nvs.clone(),
-        || boot_button_reentry(gpio9),
+        || {
+            if psk.is_some() {
+                boot_button_reentry(gpio9)
+            } else {
+                ReentryRequest::None
+            }
+        },
         WifiMqttBoot::default_client_id,
     )
     .context("failed to read provisioning store")?;
@@ -126,11 +168,11 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
         WifiMqttLoadOutcome::Ready(boot) => boot,
         WifiMqttLoadOutcome::NotProvisioned => {
             log::info!("Not provisioned — entering SoftAP provisioning");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock);
+            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
         }
         WifiMqttLoadOutcome::PortalRequested => {
             log::info!("Re-entry: portal requested — the stored record is kept");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock);
+            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
         }
         WifiMqttLoadOutcome::FactoryResetRequested => {
             // A pending update rolls back before the erase, so the previous image keeps
@@ -154,16 +196,16 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
                     "Re-entry: factory reset skipped, the slot state is unknown; the stored record is kept and the portal can change it"
                 );
             }
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock);
+            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
         }
         WifiMqttLoadOutcome::OtherProfile(profile) => {
             log::warn!("Provisioned under {profile:?}, not WifiMqttDevice — re-provisioning");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock);
+            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
         }
         // `WifiMqttLoadOutcome` is `#[non_exhaustive]`.
         other => {
             log::warn!("Unexpected load outcome {other:?} — entering provisioning");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock);
+            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
         }
     };
 
@@ -181,7 +223,7 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
     #[cfg(feature = "ddi-lab")]
     if let Err(e) = ota::token(boot.config()) {
         log::error!("{e:#} — re-provisioning");
-        return run_provisioning(peripherals.modem, sys_loop, nvs, clock);
+        return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
     }
 
     log::info!("Provisioned (wifi_mqtt) — booting clock");
@@ -256,6 +298,31 @@ fn run_clock(
     )?;
     #[cfg(feature = "ddi-lab")]
     lab.watch_link(&wifi);
+
+    // SNTP is owned by the app: upstream sets no clock and TLS needs one. One explicit
+    // server, never the `Default` pool. The handle stays bound until the park loop, because
+    // dropping it stops the service. The callback does not name the server.
+    let ntp_server = NTP_SERVER.trim();
+    let _sntp = match EspSntp::new_with_callback(
+        &SntpConf {
+            servers: [ntp_server],
+            operating_mode: OperatingMode::Poll,
+            sync_mode: SyncMode::Immediate,
+        },
+        |synced| {
+            if is_wall_clock_set(synced.as_secs(), clock_floor_secs()) {
+                log::info!("SNTP: wall clock set, at or above the build-time floor");
+            } else {
+                log::info!("SNTP: synced, but the wall clock is still below the build-time floor");
+            }
+        },
+    ) {
+        Ok(sntp) => Some(sntp),
+        Err(e) => {
+            log::warn!("SNTP unavailable ({e}); the wall clock stays unset");
+            None
+        }
+    };
 
     let mqtt_config = boot.mqtt_config();
     // Lengths only — never the secret values. Makes a rejected (e.g. empty) host
@@ -377,12 +444,59 @@ fn boot_button_reentry(pin: impl InputPin) -> ReentryRequest {
     }
 }
 
+/// What the `portal_psk` partition holds.
+enum PskRead<'a> {
+    Ok(&'a str),
+    NoPartition,
+    NoRecord,
+}
+
+/// Reads and validates the portal PSK record into `buf`.
+///
+/// Never logs the key, and neither the flash error nor the parse error carries key bytes.
+fn read_portal_psk(buf: &mut [u8; RECORD_LEN]) -> PskRead<'_> {
+    // SAFETY: `cnew` requires that only one partition handle for a label is active at a
+    // time. No other `EspPartition` for `portal_psk` exists in the firmware, and this
+    // handle is dropped when `read_portal_psk` returns.
+    let partition = match unsafe { EspPartition::cnew(PORTAL_PSK_LABEL) } {
+        Ok(Some(partition)) => partition,
+        Ok(None) => return PskRead::NoPartition,
+        Err(e) => {
+            log::error!("Portal PSK partition lookup failed: {e}");
+            return PskRead::NoPartition;
+        }
+    };
+    let mut partition = partition;
+    if let Err(e) = partition.read(0, buf) {
+        log::error!("Portal PSK partition read failed: {e}");
+        return PskRead::NoRecord;
+    }
+    match parse_psk_record(buf) {
+        Ok(psk) => PskRead::Ok(psk),
+        Err(e) => {
+            log::debug!("Portal PSK record rejected: {e}");
+            PskRead::NoRecord
+        }
+    }
+}
+
+/// Shows the slow red no-PSK pulse and parks: without a PSK there is no portal.
+///
+/// Never returns `Err`: that would restart the device in a loop. The error line was
+/// logged once at boot.
+fn park_without_portal(clock: IdfRing) -> anyhow::Result<()> {
+    let _pulse_handle = rgb_clock::run_no_psk_animation(clock);
+    loop {
+        FreeRtos::delay_ms(60_000);
+    }
+}
+
 /// Runs the SoftAP captive portal until a terminal outcome, then restarts.
 ///
 /// A `ddi-lab` image that is pending verification rolls back before the portal opens.
 ///
 /// On the first boot (empty store) the ring shows the amber "pairing mode" pulse while
-/// the open AP and portal wait for the user to submit Wi-Fi + MQTT settings. The
+/// the WPA2 AP (per-device PSK) and portal wait for the user to submit Wi-Fi + MQTT settings. The
 /// network crate owns the portal lifecycle and never reboots/erases itself — this
 /// firmware cancels the pulse, handles the outcome, and restarts.
 fn run_provisioning(
@@ -390,10 +504,15 @@ fn run_provisioning(
     sys_loop: EspSystemEventLoop,
     nvs: EspDefaultNvsPartition,
     clock: IdfRing,
+    psk: Option<&str>,
 ) -> anyhow::Result<()> {
     // A pending update must not wait in the portal: it rolls back to the previous image.
     #[cfg(feature = "ddi-lab")]
     ota::roll_back_if_pending_before_portal();
+
+    let Some(psk) = psk else {
+        return park_without_portal(clock);
+    };
 
     // Amber "pairing mode" pulse on the ring while the portal waits. The thread
     // runs until the restart below.
@@ -402,14 +521,16 @@ fn run_provisioning(
     // Keep a clone for the factory-reset erase path before `nvs` is moved.
     let nvs_for_erase = nvs.clone();
 
-    // Open AP (no PSK): a conscious v1 tradeoff for local, physical first-boot
-    // setup. See the "Security stance" section of the feature doc.
+    // WPA2 AP: the password is the per-device PSK written over USB (ADR-008), so the
+    // DDI token and the passwords never cross an open network. Never format
+    // `BootConfig`, `PortalConfig` or `PortalPlan` with `{:?}`: upstream derives
+    // `Debug` on them and the output would carry the PSK.
     let boot_config = BootConfig {
         portal: PortalConfig {
             ssid_prefix: AP_SSID_PREFIX,
             // Keep the per-device MAC-derived `Rustyfarian-XXXX` SSID (no override).
             ssid_override: None,
-            ap_password: None,
+            ap_password: Some(psk),
             channel: 1,
             device_name: DeviceName::MacSuffixed(DEVICE_NAME),
             firmware_version: FIRMWARE_VERSION,

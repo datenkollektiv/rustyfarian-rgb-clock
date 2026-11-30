@@ -18,3 +18,4 @@ review-queue/
 /components_*.lock
 tmp/
 audit/
+shared-secrets/

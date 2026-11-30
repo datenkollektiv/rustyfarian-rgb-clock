@@ -79,7 +79,7 @@ _default:
 
 # read-only, offline, host-only gate: partition and script suites, format check, host clippy and tests
 [group("composite")]
-verify: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests fmt-check clippy-pure test
+verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests fmt-check clippy-pure test
 
 # device gate: check and lint the ESP-IDF firmware for the C6 target (default, `ddi-lab` and the unhealthy demo feature)
 [group("composite")]
@@ -130,6 +130,16 @@ partition-check:
 partition-check-tests:
     @scripts/check-partitions-tests.sh
 
+# round-trip partitions.csv through espflash's partition-table converter (skips with a warning when espflash is absent)
+[group("build")]
+partition-espflash-check:
+    @scripts/check-partitions-espflash.sh
+
+# run the hardware-free regression suite for the portal PSK scripts (scripts/portal-psk.sh, scripts/write-partition-table.sh)
+[group("build")]
+portal-psk-tests:
+    @scripts/portal-psk-tests.sh
+
 # run the hardware-free regression suite for scripts/flash-image.sh (fake espflash; chip-mismatch and dry-run guards)
 [group("build")]
 flash-image-tests:
@@ -150,6 +160,11 @@ ddi-bundle-tests:
 tick-topic-tests:
     @scripts/tick-topic-tests.sh
 
+# run the host unit tests for the build-time clock floor and NTP server (build_support/clock_floor.rs)
+[group("build")]
+clock-floor-tests:
+    @scripts/clock-floor-tests.sh
+
 # generate the real flashable app image for a chip target and check it fits both OTA slots (needs a prior `just build`)
 [group("build")]
 image-check example="idf_c6_rgb_clock":
@@ -167,7 +182,7 @@ flash example="idf_c6_rgb_clock":
 flash-lab example="idf_c6_rgb_clock":
     FIRMWARE_FEATURES=ddi-lab scripts/flash.sh "{{ example }}"
 
-# Erases NVS too, so the device must be re-provisioned over SoftAP afterwards.
+# Erases NVS and the portal PSK too: run `just write-portal-psk`, then re-provision over SoftAP.
 [doc('one-time first flash of the OTA layout: validate, full-erase, then flash')]
 [group("flash")]
 flash-baseline example="idf_c6_rgb_clock": partition-check
@@ -194,12 +209,18 @@ flash-baseline example="idf_c6_rgb_clock": partition-check
         printf '[dry-run] would run: espflash erase-flash --port %s\n' "$port"
     else
         printf '\nAbout to ERASE the whole chip, including provisioned Wi-Fi/MQTT credentials.\n'
-        printf 'The device must be re-provisioned over SoftAP afterwards.\n'
+        printf 'The portal PSK is lost too: run just write-portal-psk before the SoftAP portal works,\n'
+        printf 'then re-provision the device over SoftAP.\n'
         read -r -p 'Type ERASE to continue: ' confirm
         [ "$confirm" = "ERASE" ] || { printf 'Aborted — nothing was erased.\n' >&2; exit 1; }
         espflash erase-flash --port "$port"
     fi
     scripts/flash-image.sh "{{ example }}" "$bl" "$port"
+    if [ "${DRY_RUN:-0}" = "1" ]; then
+        printf 'Next (after a real run): just write-portal-psk; the erase removes the portal PSK\n'
+    else
+        printf 'Next: just write-portal-psk (the erase removed the portal PSK; the clock shows the no-PSK ring until it is written)\n'
+    fi
 
 # flash firmware and open serial monitor (e.g. idf_c6_rgb_clock, idf_c3_rgb_clock)
 [group("flash")]
@@ -234,6 +255,19 @@ monitor-log file *args:
 [group("flash")]
 erase-flash:
     scripts/espflash.sh --require-port erase-flash
+    printf 'Next: just flash, then just write-portal-psk (the erase removed the portal PSK)\n'
+
+# migrate a board flashed before portal_psk existed: write partitions.csv to 0x8000 over USB (keeps NVS and both app slots)
+[confirm]
+[group("flash")]
+write-partition-table:
+    scripts/write-partition-table.sh
+
+# give the attached board its own portal password: a fresh random PSK, stored in shared-secrets/portal-psk.yaml and written to portal_psk (tier: idf or hal; DRY_RUN=1 touches nothing)
+[confirm]
+[group("flash")]
+write-portal-psk tier="idf":
+    scripts/portal-psk.sh "{{ tier }}"
 
 # print the esp-idf-sys-built bootloader path that `just flash` will use for a chip target (e.g. idf_c6_rgb_clock, idf_c3_rgb_clock)
 [group("flash")]
@@ -316,6 +350,11 @@ build-hal chip="c3":
     eval "$chip_env"
     export ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM={{ hal_stack_min }}
     cargo +esp build --release {{ hal_flags }} --target "$HAL_TARGET" --features "$HAL_FEATURE"
+
+# check the bare-metal app image ends before the portal PSK sector at 0x3a0000 (needs a prior `just build-hal`; flash-hal runs it too)
+[group("hal")]
+image-check-hal chip="c3":
+    scripts/check-hal-image-size.sh '{{ chip }}' '{{ hal_dir }}'
 
 # build and flash the bare-metal firmware for a chip, no monitor; reuses the IDF bootloader when built, else espflash's bundled one (e.g. c3)
 [group("hal")]
@@ -488,7 +527,7 @@ ci-clippy: clippy-pure
 
 # CI job: partition table, partition-validator, flash-script and tick-topic suites, then host tests
 [group("ci")]
-ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests test
+ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests test
 
 # CI job: cargo-deny licenses, advisories, bans and sources
 [group("ci")]
@@ -511,6 +550,7 @@ ci-build:
     else
         echo "ci-build: not in CI, skipping the UART console append to sdkconfig.defaults" >&2
     fi
+    just partition-espflash-check
     # The lab image is the larger build, so it is the one that outgrows the OTA slots first.
     DDI_BASE_URL={{ quote(ddi_check_url) }} cargo build --release --features ddi-lab
     just image-check

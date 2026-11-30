@@ -29,6 +29,8 @@ set -euo pipefail
 #   TICK_TOPIC_OVERRIDE=<topic> read by build.rs: the image subscribes to that topic
 #                               instead of `tick`, so it fails its health check with the
 #                               publisher still running (demo; do not leave set)
+#   SOURCE_DATE_EPOCH=<secs>    read by build.rs as the clock floor; defaults here to the HEAD
+#                               commit time so a bundle never uses the fixed fallback
 #   DDI_BUNDLE_ELF=<file>       bundle this prebuilt ELF instead of building (tests)
 #   DDI_BUNDLE_OUT=<dir>        write the bundle here instead of tmp/ddi-bundle (tests)
 #   DDI_BUNDLE_LOCK=<dir>       the run lock, instead of tmp/ddi-bundle.lock (tests)
@@ -143,6 +145,13 @@ elf="${DDI_BUNDLE_ELF:-}"
 if [ -z "$elf" ]; then
     # The version override is baked in by build.rs, so the image reports exactly the
     # version its sidecar names. The next plain build reports the package version again.
+    # The clock floor (build.rs) comes from SOURCE_DATE_EPOCH. A release bundle takes it
+    # from the HEAD commit time when unset, so it never builds with the fixed fallback.
+    if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+        SOURCE_DATE_EPOCH="$(git -C "$ROOT_DIR" log -1 --format=%ct HEAD)" \
+            || { printf 'Error: cannot read the HEAD commit time for SOURCE_DATE_EPOCH; set it and retry.\n' >&2; exit 1; }
+        export SOURCE_DATE_EPOCH
+    fi
     FIRMWARE_VERSION_OVERRIDE="$version" "$SCRIPT_DIR/build.sh" "$example" --features "$features"
     elf="${CARGO_TARGET_DIR:-target}/$TARGET/release/rustyfarian-rgb-clock"
 fi
