@@ -18,12 +18,12 @@ Requested by rustbox-fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); bu
 | Clock floor = build time, for DDI and mqtts on both tiers | SNTP is unauthenticated; narrows accepting recently expired leaves | Upstream's fixed 2024-01-01 floor only |
 | Floor from `SOURCE_DATE_EPOCH`, else the HEAD commit time | Reproducible bundles | Wall time of the build |
 | One trust anchor: fleet root R1, compiled in | Fleet ADR 004; no CA bundle | TEST root; certificate bundle |
-| `ddi-lab` compiles in broker host and port 8883 | First mqtts OTA cannot dial a stored plain port | Migrate the stored pair; USB switchover |
+| Fleet images (`ddi-lab`, esp-hal) compile in broker host and port 8883 | First mqtts OTA cannot dial a stored plain port; one rule on both tiers | Migrate the stored pair; USB switchover |
 | Unused config leaves `ddi-lab` or goes upstream | Fixed values must not look editable | Keep the portal broker field |
 | Portal AP is WPA2 on both tiers, PSK per device, random | No secret in any bundle; no shared key | MAC-derived PSK; one build-time PSK |
 | PSK in a data partition after `ota_1`, written over USB | Survives OTA and factory reset; existing record stays | NVS namespace (host cannot write one key) |
 | No PSK means no portal, one ERROR line, USB recovery | No fleet image opens an open AP | Fall back to an open AP |
-| esp-hal device name MAC-suffixed, client id = device id | One broker account per board | Fixed `rgb-clock` fallback |
+| esp-hal device id derived like ESP-IDF (base MAC, last byte +1), used as client id | One broker account per board, the same on both tiers | Fixed `rgb-clock`; esp-hal's own AP MAC |
 | WPA3-SAE SoftAP requested upstream, not adopted here | Upstream maps `ap_password` to WPA2 only | Patch the AP auth locally |
 
 ## Constraints
@@ -65,6 +65,8 @@ Requested by rustbox-fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); bu
   - Hardware checks still open: "wall clock set" within about 60 s of link-up on the C3 and the C6, UDP 123 to `ntp.clusterhat.rustbox` reachable, and whether lwIP SNTP retries when started before DHCP (fallback: start SNTP at link-up).
 - [ ] T15 network v0.9.0 pinned
 - [ ] T18 https-only DDI with R1; the DDI transport starts only once `is_wall_clock_set(now, CLOCK_FLOOR_SECS)` holds, with a bounded wait the health deadline covers
+- [ ] T19a desk part on 0.8.0: esp-hal `rgb-clock-<mac4>` device id as its MQTT client id, `MQTT_CLIENT_ID` removed (2026-12-01, host gates only)
+  - Hardware: the `MQTT client id:` boot line on esp-hal equals the ESP-IDF id of the same board; a re-entry portal still shows a stored `rgb-clock` name, which the client id ignores.
 - [ ] T19 mqtts tick and nudge, both tiers, compiled-in broker; mqtts connects only past the build-time floor, and the esp-hal tier gains SNTP and the floor
 - [ ] Fleet B9 and B10 pass; esp-hal evidence handed back
 - [ ] Stale comments fixed (`sdkconfig.defaults:30-31`, `:42-43`, portal tradeoff comment)

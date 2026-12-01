@@ -45,7 +45,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - just: `act` runs the family `catthehacker/ubuntu:act-latest` image; the repo's own `.github/act` image is gone (family recipe contract).
 - just: `setup [component]` installs the pinned nightly, ldproxy, espflash, espup and the cargo tools, and every CI job has a `ci-<job>` recipe (family recipe contract).
 - The device id is `rgb-clock-<mac4>` in every build (was `rgb-clock`), where `<mac4>` is the last four hex digits of the MAC address.
-- The ESP-IDF firmware no longer reads `MQTT_CLIENT_ID`; the esp-hal build still does.
+- Neither firmware reads `MQTT_CLIENT_ID` any more: the esp-hal clock also names itself `rgb-clock-<mac4>` and always uses that device id as its MQTT client id, ignoring any stored client id.
+- A board has one device id on both tiers: esp-hal derives it like ESP-IDF, from the base MAC with the last byte plus one; the esp-hal portal SSID keeps its own suffix.
 - The ESP-IDF firmware enables `rustyfarian-esp-idf-network` features `wifi`, `mqtt` and `provisioning` only; the default build carries no OTA code.
 - `rustyfarian-esp-idf-network`, `rustyfarian-esp-hal-network` and `juggler` `0.7.0` → `0.8.0` from crates.io, which carries the DDI client; no git or path dependency is left.
 - just: `clippy` takes a chip target like `check` (e.g. `just clippy idf_c3_rgb_clock`); `verify-fw` still lints the C6.
@@ -58,7 +59,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - MQTT OTA command intake: the firmware no longer subscribes to `ota/command` or publishes `ota/status`, and no MQTT message installs or rolls back an image (ADR-007).
 - just recipes `ota-artifact`, `ota-image`, `ota-serve`, `ota-push`, `ota-rollback`, `ota-pub` and `ota-status`, and the scripts `scripts/ota-artifact.sh` and `scripts/ota-mqtt.sh`.
-- `.env` keys `OTA_HOST`, `OTA_PORT`, `OTA_VARIANT`, `OTA_VERSION`, `OTA_TRUNCATE` and `OTA_TICK_TOPIC`.
+- `.env` keys `OTA_HOST`, `OTA_PORT`, `OTA_VARIANT`, `OTA_VERSION`, `OTA_TRUNCATE`, `OTA_TICK_TOPIC` and `MQTT_CLIENT_ID`.
 - Boards that run an MQTT OTA image move to the DDI image by serial flash, `just erase-flash` and re-provisioning.
 
 ## [0.3.0] - 2026-11-12

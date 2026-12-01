@@ -34,7 +34,7 @@ timeline
               : Soft hands — opt-in render mode spilling each hand across its two adjacent LEDs, sharp stays default (feature-doc) (in progress)
               : Hand shapes v2 — retained clock/config MQTT message sets mode, glow width, second-hand comet tail and brightness at runtime (feature-doc) (in progress)
               : DDI client — firmware updates from the fleet's DDI server through the upstream client, lab image as a build feature, MQTT OTA removed (ADR-007) (feature-doc) (in progress)
-              : Secure path — the fleet image talks TLS only on both tiers: SNTP with a build-time clock floor, DDI over HTTPS, mqtts tick and nudge, WPA2 portal AP with a per-device PSK (feature-doc)
+              : Secure path — the fleet image talks TLS only on both tiers: SNTP with a build-time clock floor, DDI over HTTPS, mqtts tick and nudge, WPA2 portal AP with a per-device PSK (feature-doc) (in progress)
 
     Near term : README refresh — drop led-effects row, add Wokwi prose section
               : Write docs/architecture.md — threading model, MQTT callback, MqttBuilder subscriptions
@@ -43,6 +43,7 @@ timeline
               : Investigate WS2812 phantom / vanishing hands — 3.3 V DIN into 5 V strips, boot self-test (docs/issues/led-display-signal-debugging.md)
               : Adopt the upstream Wi-Fi portal fallback — a wrong or changed Wi-Fi password must not need a cable (rustyfarian-network docs/features/wifi-portal-fallback-v1.md)
               : Adopt upstream graceful MQTT/Wi-Fi shutdown before planned OTA restarts (rustyfarian-network docs/features/graceful-shutdown-before-restart-v1.md)
+              : Presence reporting — retained online status, a Last Will for offline and a periodic uptime message, so a fleet dashboard can see each clock (the clock publishes nothing today; needs a write grant on the broker)
 
     Mid term  : Adopt the upstream OTA decision core (refused versions, boot reconciliation, error codes — rustyfarian-network docs/features/ota-decision-core-v1.md); locally: host-testable command parsing, typed reason enum, one NVS writer per record
               : Write docs/testing-pyramid.md — all three tiers, what each catches and misses

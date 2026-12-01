@@ -6,17 +6,8 @@
 #[path = "../../build_support/tick_topic.rs"]
 mod tick_topic;
 
-/// Longest client id the hal portal stores; longer prefill values are truncated silently.
-const MQTT_CLIENT_ID_MAX_LEN: usize = 23;
-
 fn main() {
-    for var in [
-        "WIFI_SSID",
-        "MQTT_HOST",
-        "MQTT_PORT",
-        "MQTT_USER",
-        "MQTT_CLIENT_ID",
-    ] {
+    for var in ["WIFI_SSID", "MQTT_HOST", "MQTT_PORT", "MQTT_USER"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
 
@@ -45,13 +36,5 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CLOCK_HANDS");
     if let Err(e) = clock_pure::parse_hands(std::env::var("CLOCK_HANDS").ok().as_deref()) {
         panic!("{e}; fix it in .env");
-    }
-
-    if let Ok(id) = std::env::var("MQTT_CLIENT_ID") {
-        if id.trim_ascii().len() > MQTT_CLIENT_ID_MAX_LEN {
-            println!(
-                "cargo:warning=MQTT_CLIENT_ID is longer than {MQTT_CLIENT_ID_MAX_LEN} bytes; the esp-hal portal truncates it"
-            );
-        }
     }
 }
