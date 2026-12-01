@@ -25,7 +25,7 @@ Before that, empty OTA-URL and device-name fields made every submission fail wit
 `justfile` (`set dotenv-load`) loads the single shared `.env` into every build and `scripts/chip-env.sh` resolves only `MCU`/`TARGET`, so flashing `idf_c3_rgb_clock` after the C6 onboarding prefilled the portal with `MQTT_CLIENT_ID=rgb-clock-c6` (found 2026-09-28 on the C3 mini1).
 The client ID is in practice chip- and device-specific — two devices sharing one ID fight over the broker session.
 Fix: overwrite the prefill on the portal before saving (no rebuild needed); long-term, per-chip `.env` files plus a `build.rs` fail-fast guard on client-ID-vs-`MCU` mismatch.
-Superseded by [ADR-007](adr/007-ddi-is-the-only-ota-path.md) for the IDF firmware, which no longer reads `MQTT_CLIENT_ID`.
+Superseded: neither firmware reads `MQTT_CLIENT_ID` any more ([ADR-007](adr/007-ddi-is-the-only-ota-path.md) for ESP-IDF; on esp-hal the client id is the device id since 2026-12-01).
 
 **A `Stack protection fault` in task `main` right after `Provisioning event: Committed` is a 40-byte main-task stack overflow inside the network crate, not a provisioning failure.**
 `ProvisioningSession::wait_committed` in `rustyfarian-esp-idf-network 0.5.0` does `guard.committed.clone()` on the caller's stack, and `Option<ProvisioningConfig>` is over a kilobyte of fixed-capacity `heapless` strings, which overruns `CONFIG_ESP_MAIN_TASK_STACK_SIZE=8000` after the portal's own frames.

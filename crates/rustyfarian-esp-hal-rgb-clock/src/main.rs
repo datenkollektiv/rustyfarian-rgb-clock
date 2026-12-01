@@ -32,12 +32,13 @@ use esp_hal::{
 };
 use esp_radio::wifi::Interface;
 use esp_storage::FlashStorage;
+use juggler::provisioning::DEVICE_NAME_MAX_LEN;
 use rgb::RGB8;
 use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, MqttRunner, QoS};
 use rustyfarian_esp_hal_network::provisioning::{
-    gate_reentry, resolve_softap_ssid, DeviceName, PortalConfig, PortalDefaults,
-    ProvisioningBuilder, ProvisioningConfig, ProvisioningEvent, ProvisioningOutcome,
-    ProvisioningStore, ReentryGate, ReentryRequest, SchemaProfile,
+    derive_device_name, gate_reentry, resolve_softap_ssid, DeviceName, PortalConfig,
+    PortalDefaults, ProvisioningBuilder, ProvisioningConfig, ProvisioningEvent,
+    ProvisioningOutcome, ProvisioningStore, ReentryGate, ReentryRequest, SchemaProfile,
 };
 use rustyfarian_esp_hal_network::wifi::{
     link_task, AsyncWifiHandle, WiFiConfig, WiFiConfigExt, WiFiManager, WifiPowerSave,
@@ -57,7 +58,7 @@ const MQTT_STR_MAX: usize = 64;
 
 /// SoftAP SSID prefix; the AP MAC's last two bytes are appended as `Rustyfarian-XXXX`.
 const AP_SSID_PREFIX: &str = "Rustyfarian";
-/// Device name shown on the portal header.
+/// Device id prefix; `device_id()` appends the MAC suffix (`rgb-clock-<mac4>`).
 const DEVICE_NAME: &str = "rgb-clock";
 /// Single source for the AP channel: consumed by `PortalConfig`.
 const AP_CHANNEL: u8 = 1;
@@ -105,10 +106,9 @@ const PREFILL_MQTT_USER: &str = match option_env!("MQTT_USER") {
     Some(v) => v,
     None => "",
 };
-// Port and client id fall back through `clock_pure::prefill_or` in `run_portal`: it trims,
+// The port falls back through `clock_pure::prefill_or` in `run_portal`: it trims,
 // as `build.rs` does when it guards them, so a padded value cannot pass the guard yet ship padded.
 const PREFILL_MQTT_PORT_RAW: Option<&str> = option_env!("MQTT_PORT");
-const PREFILL_MQTT_CLIENT_RAW: Option<&str> = option_env!("MQTT_CLIENT_ID");
 // `build.rs` guards CLOCK_HANDS with the same `clock_pure::parse_hands`, so it trims identically.
 const HANDS_RAW: Option<&str> = option_env!("CLOCK_HANDS");
 
@@ -234,6 +234,19 @@ async fn mqtt_task(runner: MqttRunner) -> ! {
 /// The app's diagnostics hook: free heap on link-up and after the first tick.
 fn diagnostics(when: &str) {
     log::info!("Free heap at {}: {} bytes", when, esp_alloc::HEAP.free());
+}
+
+/// The device id (`rgb-clock-<mac4>`): the portal's device name and the MQTT client id.
+///
+/// Derived exactly as the ESP-IDF tier derives it, so one board has one id on both tiers:
+/// ESP-IDF's SoftAP MAC is the base MAC with the last byte plus one (no carry), while
+/// esp-hal's own AP MAC only flips a bit in the first byte. The `Rustyfarian-XXXX` SSID
+/// still comes from esp-hal's AP MAC, so its suffix can differ from the id's.
+fn device_id() -> heapless::String<DEVICE_NAME_MAX_LEN> {
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(esp_hal::efuse::base_mac_address().as_bytes());
+    mac[5] = mac[5].wrapping_add(1);
+    derive_device_name(DEVICE_NAME, &mac)
 }
 
 /// Copies `value` into static storage; `None` when it does not fit.
@@ -494,14 +507,13 @@ fn mqtt_config(cfg: &ProvisioningConfig) -> Option<MqttConfig<'static>> {
         return None;
     };
     let host = mqtt.host().trim();
-    log::info!(
-        "MQTT target: host len={}, port={}, client_id len={}",
-        host.len(),
-        mqtt.port(),
-        mqtt.client_id().map_or(0, str::len)
-    );
-    let client_id = clock_pure::prefill_or(mqtt.client_id(), DEVICE_NAME);
-    let (Some(host), Some(client_id)) = (static_str(&HOST, host), static_str(&CLIENT, client_id))
+    let client_id = device_id();
+    log::info!("MQTT target: host len={}, port={}", host.len(), mqtt.port());
+    log::info!("MQTT client id: {}", client_id);
+    if mqtt.client_id().is_some_and(|stored| stored != client_id) {
+        log::info!("Stored MQTT client id differs from the device id and is ignored");
+    }
+    let (Some(host), Some(client_id)) = (static_str(&HOST, host), static_str(&CLIENT, &client_id))
     else {
         log::error!("MQTT host or client id does not fit {MQTT_STR_MAX} bytes");
         return None;
@@ -582,12 +594,13 @@ async fn run_portal(
     // WPA2 AP with the per-device PSK (ADR-008). Never format `PortalConfig` or
     // `PortalPlan` with `{:?}`: upstream derives `Debug` on them and the output would
     // carry the PSK.
+    let device_id = device_id();
     let portal_config = PortalConfig {
         ssid_prefix: AP_SSID_PREFIX,
         ssid_override: None,
         ap_password: Some(psk),
         channel: AP_CHANNEL,
-        device_name: DeviceName::Fixed(DEVICE_NAME),
+        device_name: DeviceName::Fixed(device_id.as_str()),
         firmware_version: env!("CARGO_PKG_VERSION"),
         profile: SchemaProfile::WifiMqttDevice,
         defaults: PortalDefaults {
@@ -595,7 +608,6 @@ async fn run_portal(
             mqtt_host: PREFILL_MQTT_HOST,
             mqtt_port: clock_pure::prefill_or(PREFILL_MQTT_PORT_RAW, DEFAULT_MQTT_PORT),
             mqtt_user: PREFILL_MQTT_USER,
-            mqtt_client: clock_pure::prefill_or(PREFILL_MQTT_CLIENT_RAW, DEVICE_NAME),
             ..PortalDefaults::default()
         },
     };

@@ -258,7 +258,8 @@ DDI_BASE_URL=http://<lab-host>:<port>/DEFAULT just flash-lab
 A `ddi-lab` image on a board without a valid token opens the provisioning portal instead of running the clock.
 Enter the token from the fleet operator in the `ddi_token` field: 32 to 64 lowercase hex characters, one token per device.
 
-The device id is `rgb-clock-<mac4>`, where `<mac4>` is the last four hex digits of the MAC address.
+The device id is `rgb-clock-<mac4>`, where `<mac4>` is the last four hex digits of the Wi-Fi SoftAP MAC (the base MAC with its last byte plus one), so a board keeps one id on both tiers.
+`just device-id` prints it for the attached board.
 In a `ddi-lab` image the device id is also the DDI controller id, the MQTT user name and the MQTT client id.
 The `ddi-lab` image also subscribes to `rustyfarian/ota/<device-id>/nudge`; a message there asks for an early poll and carries no authority.
 

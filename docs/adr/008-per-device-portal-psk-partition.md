@@ -54,5 +54,5 @@ A host tool cannot write one NVS key without the firmware's store format, so the
 - A phone that saved the portal network under the old PSK fails to join until the user forgets that network.
 - WPA2-PSK has no forward secrecy, and WPA3-SAE for the SoftAP is requested upstream and not adopted here.
 - Whether the bench's `pi-flash` keeps the PSK sector is unverified, so R20 stays open on the bench until a write-bin step or a segments-only guarantee exists.
-- Under espflash's default table the esp-hal factory app at `0x10000` may extend past `0x3a0000` (unverified).
-  Only image segments are written, so the PSK survives while the esp-hal image stays small; no size gate checks this yet.
+- Under espflash's default table the esp-hal app partition runs from `0x10000` to the end of flash, so it covers `0x3a0000`.
+  Only image segments are written, so the PSK survives while the image ends before the sector; `just flash-hal` refuses one that would not (`just image-check-hal`).

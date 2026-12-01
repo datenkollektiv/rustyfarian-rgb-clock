@@ -34,7 +34,7 @@ External crates (from crates.io, path-patched locally via `[patch.crates-io]` in
 First-time setup:
 
 ```sh
-cp .env.example .env   # optional portal prefill: WIFI_SSID, MQTT_HOST, MQTT_PORT, MQTT_USER (MQTT_CLIENT_ID is read by the esp-hal build only); DDI_BASE_URL is required by ddi-lab builds
+cp .env.example .env   # optional portal prefill: WIFI_SSID, MQTT_HOST, MQTT_PORT, MQTT_USER; DDI_BASE_URL is required by ddi-lab builds
 ```
 
 All operations go through `just` — run `just --list` to see all recipes:
