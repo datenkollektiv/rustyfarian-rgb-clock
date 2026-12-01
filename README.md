@@ -140,11 +140,21 @@ The partition checks run first because they are the cheapest and guard the most 
 It asserts that each way a table can be wrong is still rejected with the right diagnostic.
 `just partition-check` and `just partition-check-tests` both run in CI.
 
-Wi-Fi and MQTT credentials are provisioned at runtime via a SoftAP captive portal — no credentials live in the firmware image.
+Wi-Fi and MQTT credentials are provisioned at runtime via a WPA2-protected SoftAP captive portal — no credentials live in the firmware image.
 A `.env` is optional: it only supplies **non-secret** defaults that pre-fill the portal form (see `.env.example`); passwords are never set there.
-On first boot (or after `just erase-flash`) the clock ring pulses amber and the device hosts an open `Rustyfarian-XXXX` access point.
-Connect to it, open the captive portal, and submit your Wi-Fi + MQTT details.
-See [docs/features/archive/wifi-softap-provisioning-v1.md](docs/features/archive/wifi-softap-provisioning-v1.md) for details.
+Each clock has its own random portal PSK, written over USB with `just write-portal-psk`, so no shared secret is in any firmware image (see [ADR-008](docs/adr/008-per-device-portal-psk-partition.md)).
+A clock with a PSK and no usable settings pulses its ring amber and hosts a WPA2 access point named `Rustyfarian-XXXX`, where the four hex digits match its device id.
+Connect with the PSK, open the captive portal, and submit your Wi-Fi + MQTT details.
+
+### Portal PSK
+
+A clock without a portal PSK opens no access point.
+Its ring pulses red, and the serial console logs one ERROR line that starts with `No portal PSK`.
+Write the PSK over USB with the board attached: `just write-portal-psk` for the ESP-IDF clock, or `just write-portal-psk hal` for the esp-hal C3.
+If the line names a missing `portal_psk` partition, run `just write-partition-table` first, which adds only that partition row and keeps your Wi-Fi and MQTT settings.
+Reset the board after writing, because the firmware reads the PSK at boot.
+The PSK is stored encrypted in `shared-secrets/portal-psk.yaml`, and the recipe never prints it.
+`just erase-flash` also removes the PSK, so run `just flash`, then `just write-portal-psk`, before provisioning again.
 
 ### Reprovisioning & recovery
 
@@ -156,15 +166,15 @@ Wi-Fi network — reopen the portal with the BOOT button, no cable needed:
 
 Do not hold BOOT through the reset, because that enters ROM download mode.
 The ring gives no cue during the window; on a serial console the window opens with `Re-entry: press BOOT now`.
+The BOOT window exists only on a board with a portal PSK, so a board without one needs the PSK written first (see [Portal PSK](#portal-psk)).
 A `ddi-lab` image that is pending verification rolls back to the previous image without opening the portal or erasing the stored settings, so press BOOT again after that reboot.
-Then join the open `Rustyfarian-XXXX` access point, open the captive portal, and submit the new Wi-Fi + MQTT details.
-With a cable, `just erase-flash` clears the stored config too.
+Then join the `Rustyfarian-XXXX` access point with the PSK, open the captive portal, and submit the new Wi-Fi + MQTT details.
+With a cable, `just erase-flash` clears the stored config and the PSK too.
 
-The provisioning AP is **open (no password)** by default — a conscious tradeoff for local, physical,
-first-boot setup, not a convenience default.
-It comes up only when no usable record is stored (or, on a `ddi-lab` image, no valid token) or after a BOOT press, and is never exposed over the joined network.
-See the [threat model](docs/features/archive/wifi-softap-provisioning-v1.md#security-stance--threat-model) for the
-accepted residual risk and the WPA2 hardening path.
+The provisioning AP is WPA2-PSK with the per-device PSK, so the Wi-Fi and MQTT secrets never cross an open network.
+It comes up only when a PSK is written and no usable record is stored (or, on a `ddi-lab` image, no valid token), or after a BOOT press, and it is never exposed over the joined network.
+The PSK sits in plaintext on the flash, so anyone with physical access to the board can read it; this is an accepted residual risk.
+See [ADR-008](docs/adr/008-per-device-portal-psk-partition.md) for the decision.
 
 ## Bare-metal esp-hal clock (ESP32-C3)
 
@@ -176,7 +186,8 @@ just run-hal c3
 ```
 
 The ring shows a rainbow at boot and the clock face from the first valid MQTT `tick` on, through the same shared clock app as the ESP-IDF firmware.
-SoftAP provisioning, Wi-Fi station mode and BOOT-button portal re-entry are validated on the C3.
+SoftAP provisioning, Wi-Fi station mode and BOOT-button portal re-entry were validated on the C3 with the earlier open AP.
+The WPA2 portal and its per-device PSK still need a C3 hardware run.
 MQTT time awaits a C3 hardware run, as does a broker given as a DNS name rather than an IPv4 address.
 OTA is not in this tier yet.
 The two tiers use different partition tables and provisioning stores, so moving a board between them needs a full `just flash` and re-provisioning.
@@ -255,7 +266,7 @@ The recipes take `idf_c3_rgb_clock` as the argument for the C3.
 DDI_BASE_URL=http://<lab-host>:<port>/DEFAULT just flash-lab
 ```
 
-A `ddi-lab` image on a board without a valid token opens the provisioning portal instead of running the clock.
+A `ddi-lab` image on a board without a valid token opens the WPA2 provisioning portal instead of running the clock, so the board needs its PSK first (see [Portal PSK](#portal-psk)).
 Enter the token from the fleet operator in the `ddi_token` field: 32 to 64 lowercase hex characters, one token per device.
 
 The device id is `rgb-clock-<mac4>`, where `<mac4>` is the last four hex digits of the Wi-Fi SoftAP MAC (the base MAC with its last byte plus one), so a board keeps one id on both tiers.

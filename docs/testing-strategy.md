@@ -94,33 +94,39 @@ Create `wokwi/` directory with automation scenarios:
 
 **`wokwi/test-startup.yaml`**
 ```yaml
-name: Clock Startup Test
+name: Boot Without a Portal PSK
 version: 1
 steps:
-  - wait-serial: "rustyfarian-rgb-clock"
-    timeout: 10000
-  - wait-serial: "Starting rainbow startup animation"
-    timeout: 5000
-  - screenshot:
-      file: screenshots/rainbow-startup.png
-  - wait-serial: "Setup complete"
-    timeout: 60000
+  - wait-serial: "No portal PSK"
+  - wait-serial: "Starting provisioning indicator (red, no portal PSK pulse)"
+  - delay: 3400ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/no-psk-pulse.png
 ```
 
-**`wokwi/test-rainbow-animation.yaml`**
+**`wokwi/test-pulse-frames.yaml`**
 ```yaml
-name: Rainbow Animation Test
+name: Red Pulse Frames
 version: 1
 steps:
-  - wait-serial: "Starting rainbow startup animation"
-    timeout: 10000
-  - delay: 2000
-  - screenshot:
-      file: screenshots/rainbow-frame-1.png
-  - delay: 1000
-  - screenshot:
-      file: screenshots/rainbow-frame-2.png
+  - wait-serial: "No portal PSK"
+  - wait-serial: "Starting provisioning indicator (red, no portal PSK pulse)"
+  - delay: 200ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/pulse-frame-1.png
+  - delay: 3200ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/pulse-frame-2.png
+  - delay: 2100ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/pulse-frame-3.png
 ```
+
+The CI image never holds a portal PSK (ADR-008), so both scenarios wait for the `No portal PSK` line and capture the red pulse.
 
 #### 2.3 Firmware Logging Enhancement
 
@@ -294,7 +300,7 @@ jobs:
 - [x] Create `wokwi.toml` configuration
 - [x] Create `diagram.json` circuit definition
 - [x] Create `wokwi/test-startup.yaml` scenario
-- [x] Create `wokwi/test-rainbow-animation.yaml` scenario
+- [x] Create `wokwi/test-pulse-frames.yaml` scenario
 - [x] Add WOKWI_CLI_TOKEN secret to the repository
 - [x] Create `.github/workflows/wokwi.yml` (integrated into `rust.yml`)
 - [x] Add strategic log messages for test triggers

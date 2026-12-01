@@ -1,18 +1,22 @@
-# Wokwi Automation Scenario: Boot and Rainbow Animation
-# Verifies firmware boots correctly and starts the rainbow startup animation
+# Wokwi Automation Scenario: Boot Without a Portal PSK
+# The CI image has no portal_psk record (ADR-008), so the unprovisioned boot logs one
+# "No portal PSK" ERROR line, pulses the ring red and parks.
+# The wait-serial text is a contract with that log line in src/main.rs; the prefix matches
+# both message variants (no partition, no valid record).
 # https://docs.wokwi.com/wokwi-ci/automation-scenarios
 
-name: Boot and Rainbow Animation
+name: Boot Without a Portal PSK
 version: 1
 
 steps:
-  # Wait for ESP-IDF boot to complete
-  - wait-serial: "Starting rainbow startup animation"
+  - wait-serial: "No portal PSK"
 
-  # Let the rainbow animation run for a bit
-  - delay: 2000ms
+  # The pulse thread logs this line when it starts, so the delays count from the first frame
+  - wait-serial: "Starting provisioning indicator (red, no portal PSK pulse)"
 
-  # Capture the rainbow animation in progress
+  # The pulse is a half-wave sine over ~7.7 s and peaks near 3.4 s, so this frame is clearly red
+  - delay: 3400ms
+
   - take-screenshot:
       part-id: clock-ring
-      save-to: ../screenshots/rainbow-animation.png
+      save-to: ../screenshots/no-psk-pulse.png

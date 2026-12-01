@@ -26,9 +26,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - SNTP on the ESP-IDF clock: one explicit server (`NTP_SERVER`, default `ntp.clusterhat.rustbox`, a hostname or IPv4 address, validated at build time) and a build-time wall-clock floor (`SOURCE_DATE_EPOCH`, else the HEAD commit time, else 2024-01-01); the firmware logs one info line per SNTP sync (the first after link-up, then hourly) saying whether the clock reached the floor. Nothing consumes the floor yet, because this image opens no TLS session; HTTPS for DDI and mqtts will connect only past it.
 - `clock-pure` `is_wall_clock_set(now_secs, floor_secs)`.
 - just: `clock-floor-tests` (part of `verify` and `ci-test`); `ddi-bundle` sets `SOURCE_DATE_EPOCH` from the HEAD commit time when unset.
+- just: `wokwi-check-tests` (part of `verify` and `ci-test`) covers `scripts/wokwi-check.sh`, which fails the `wokwi` CI job on a failed scenario, a panic marker or a reboot in the serial log.
 
 ### Changed
 
+- The Wokwi scenarios wait for the ADR-008 `No portal PSK` line and capture the red pulse; `wokwi/test-pulse-frames.yaml` replaces `wokwi/test-rainbow-frames.yaml`.
+- The README describes the WPA2 portal with its per-device PSK and the no-PSK recovery path.
 - ESP-IDF `v5.3.3` → `v6.1`, as in rustyfarian-ws2812, so the firmware builds on Ubuntu 26.04 hosts: its `esp-clang` no longer needs `libxml2.so.2`.
 - ESP-IDF v6 moved esp-mqtt out of the IDF tree; `rustyfarian-esp-idf-network` 0.8.0 declares the managed `espressif/mqtt` component, so the firmware does not.
 - `.cargo/config.toml` is now committed (was the `.cargo/config.toml.dist` template), and `just setup-cargo-config` is gone; it carries the ESP-IDF pin, so a fresh clone builds without a setup step.

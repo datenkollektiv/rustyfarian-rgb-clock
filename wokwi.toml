@@ -10,5 +10,5 @@ version = 1
 firmware = "target/riscv32imac-esp-espidf/release/rustyfarian-rgb-clock.bin"
 elf = "target/riscv32imac-esp-espidf/release/rustyfarian-rgb-clock"
 
-# Timeout for simulation (ms) - 2 minutes should be enough for boot + animation
+# Timeout for simulation (ms) - 2 minutes should be enough for boot + the red pulse frames
 timeout = 120000

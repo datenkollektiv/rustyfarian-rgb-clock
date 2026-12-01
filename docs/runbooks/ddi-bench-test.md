@@ -76,6 +76,13 @@ The baseline version is the `version` in `Cargo.toml`.
 just flash-lab
 ```
 
+Erasing also cleared the `portal_psk` record, so write it again over USB after the flash, because the writer needs the partition table that the flash restores.
+Reset the board afterwards, because the firmware reads the PSK at boot.
+
+```sh
+just write-portal-psk
+```
+
 Start the serial capture in a second shell, after the flash finished, and keep it running for the whole test.
 The capture is the source for every marker below and for the measurement.
 
@@ -90,7 +97,7 @@ If the capture stops with `Broken pipe`, restart it and read the missing lines f
 
 A `ddi-lab` image without a valid token opens the provisioning portal instead of running the clock.
 
-1. Join the open `Rustyfarian-XXXX` access point and open the captive portal.
+1. Join the WPA2 `Rustyfarian-XXXX` access point with the board's portal PSK and open the captive portal.
 2. Fill in the Wi-Fi and MQTT fields as usual.
 3. Enter the token in the `ddi_token` field.
 4. Save.
