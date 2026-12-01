@@ -79,7 +79,7 @@ _default:
 
 # read-only, offline, host-only gate: partition and script suites, format check, host clippy and tests
 [group("composite")]
-verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests fmt-check clippy-pure test
+verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests wokwi-check-tests fmt-check clippy-pure test
 
 # device gate: check and lint the ESP-IDF firmware for the C6 target (default, `ddi-lab` and the unhealthy demo feature)
 [group("composite")]
@@ -139,6 +139,11 @@ partition-espflash-check:
 [group("build")]
 portal-psk-tests:
     @scripts/portal-psk-tests.sh
+
+# hardware-free tests for the Wokwi result classifier
+[group("build")]
+wokwi-check-tests:
+    @scripts/wokwi-check-tests.sh
 
 # run the hardware-free regression suite for scripts/flash-image.sh (fake espflash; chip-mismatch and dry-run guards)
 [group("build")]
@@ -527,7 +532,7 @@ ci-clippy: clippy-pure
 
 # CI job: partition table, partition-validator, flash-script and tick-topic suites, then host tests
 [group("ci")]
-ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests test
+ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests wokwi-check-tests test
 
 # CI job: cargo-deny licenses, advisories, bans and sources
 [group("ci")]
@@ -574,11 +579,11 @@ ci-build-c3:
     just image-check idf_c3_rgb_clock
 
 # The Wokwi scenarios themselves run in wokwi/wokwi-ci-action; this recipe holds the
-# job's shell steps: `prepare` before the action, `check <startup> <frames>` after it
-# with the two scenario step outcomes.
-[doc('CI job: Wokwi shell steps — just ci-wokwi prepare | check <startup-outcome> <frames-outcome>')]
+# job's shell steps: `prepare` before the action, `check <startup> <pulse>` after it
+# with the two scenario step outcomes (classified by scripts/wokwi-check.sh).
+[doc('CI job: Wokwi shell steps — just ci-wokwi prepare | check <startup-outcome> <pulse-outcome>')]
 [group("ci")]
-ci-wokwi stage="prepare" startup="" frames="":
+ci-wokwi stage="prepare" startup="" pulse="":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{ stage }}" in
@@ -587,15 +592,7 @@ ci-wokwi stage="prepare" startup="" frames="":
             mkdir -p screenshots
             ;;
         check)
-            if [[ "{{ startup }}" == "failure" ]]; then
-                echo "::warning::Wokwi startup test failed - check screenshots"
-            fi
-            if [[ "{{ frames }}" == "failure" ]]; then
-                echo "::warning::Wokwi frames test failed - check screenshots"
-            fi
-            if grep -qi "panic\|abort\|exception" screenshots/*.log 2>/dev/null; then
-                echo "::error::Critical errors found in Wokwi serial logs"
-            fi
+            scripts/wokwi-check.sh "{{ startup }}" "{{ pulse }}"
             ;;
         *) echo "ci-wokwi: unknown stage '{{ stage }}' (use prepare or check)" >&2; exit 1 ;;
     esac

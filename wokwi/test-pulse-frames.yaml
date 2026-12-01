@@ -1,0 +1,30 @@
+# Wokwi Automation Scenario: Red Pulse Frames
+# Captures frames of the red no-PSK pulse (src/rgb_clock.rs, ~7.7 s period) so the
+# artifacts show the ring pulsing and the device staying parked.
+# The frames land near the trough, the peak and the descent; the log check flags panics and reboots.
+# It does not render a tick.
+# https://docs.wokwi.com/wokwi-ci/automation-scenarios
+
+name: Red Pulse Frames
+version: 1
+
+steps:
+  - wait-serial: "No portal PSK"
+
+  # The pulse thread logs this line when it starts, so the delays count from the first frame
+  - wait-serial: "Starting provisioning indicator (red, no portal PSK pulse)"
+
+  - delay: 200ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/pulse-frame-1.png
+
+  - delay: 3200ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/pulse-frame-2.png
+
+  - delay: 2100ms
+  - take-screenshot:
+      part-id: clock-ring
+      save-to: ../screenshots/pulse-frame-3.png

@@ -130,6 +130,7 @@ jobs:
     # stable instead of auto-installing the pinned nightly from rust-toolchain.toml.
     env:
       RUSTUP_TOOLCHAIN: stable
+      WOKWI_TOKEN_SET: ${{ secrets.WOKWI_CLI_TOKEN != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -146,7 +147,12 @@ jobs:
       - name: Prepare the firmware and screenshots directory
         run: just ci-wokwi prepare
 
-      - name: "Wokwi: Boot and Rainbow Animation"
+      - name: Note skipped Wokwi scenarios
+        if: env.WOKWI_TOKEN_SET != 'true'
+        run: echo "::notice::WOKWI_CLI_TOKEN unavailable, Wokwi scenarios skipped"
+
+      - name: "Wokwi: Boot Without a Portal PSK"
+        if: env.WOKWI_TOKEN_SET == 'true'
         uses: wokwi/wokwi-ci-action@v1
         with:
           token: ${{ secrets.WOKWI_CLI_TOKEN }}
@@ -156,15 +162,16 @@ jobs:
         continue-on-error: true
         id: wokwi-startup
 
-      - name: "Wokwi: Rainbow Animation Frames"
+      - name: "Wokwi: Red Pulse Frames"
+        if: env.WOKWI_TOKEN_SET == 'true'
         uses: wokwi/wokwi-ci-action@v1
         with:
           token: ${{ secrets.WOKWI_CLI_TOKEN }}
           timeout: 60000
-          scenario: wokwi/test-rainbow-frames.yaml
-          serial_log_file: screenshots/frames-serial.log
+          scenario: wokwi/test-pulse-frames.yaml
+          serial_log_file: screenshots/pulse-serial.log
         continue-on-error: true
-        id: wokwi-frames
+        id: wokwi-pulse
 
       - name: Upload screenshots
         uses: actions/upload-artifact@v7
@@ -175,8 +182,8 @@ jobs:
           retention-days: 7
 
       - name: Check Wokwi results
-        if: always()
+        if: always() && (env.WOKWI_TOKEN_SET == 'true' || github.event_name != 'pull_request')
         env:
           STARTUP: ${{ steps.wokwi-startup.outcome }}
-          FRAMES: ${{ steps.wokwi-frames.outcome }}
-        run: just ci-wokwi check "$STARTUP" "$FRAMES"
+          PULSE: ${{ steps.wokwi-pulse.outcome }}
+        run: just ci-wokwi check "$STARTUP" "$PULSE"
