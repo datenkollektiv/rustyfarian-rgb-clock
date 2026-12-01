@@ -35,7 +35,7 @@ esp32c3 = [
 
 [dependencies]
 # September 2026 esp-hal wave, exact pins copied from the upstream workspaces.
-esp-hal = { version = "=1.2.2", features = ["unstable"] }
+esp-hal = { version = "=1.2.3", features = ["unstable"] }
 esp-rtos = { version = "=0.4.0", default-features = false, features = ["embassy"] }
 esp-bootloader-esp-idf = { version = "=0.6.0", default-features = false }
 # Console is the UART bridge. No `defmt` feature: defmt sections broke the IDF link
