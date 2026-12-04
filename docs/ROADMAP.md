@@ -37,7 +37,8 @@ timeline
               : DDI client — firmware updates from the fleet's DDI server through the upstream client, lab image as a build feature, MQTT OTA removed (ADR-007) (feature-doc) (in progress)
               : Secure path — the fleet image talks TLS only on both tiers: SNTP with a build-time clock floor, DDI over HTTPS, mqtts tick and nudge, WPA2 portal AP with a per-device PSK (feature-doc) (in progress)
 
-    Near term : README refresh — drop led-effects row, add Wokwi prose section
+    Near term : esp-hal fleet image hardening — minimum gap between SNTP bursts when the access point flaps, no panic when a task cannot be spawned, tier-shared rules moved into clock-pure with host tests, a CI job for the fleet build (docs/features/secure-path-v1.md)
+              : README refresh — drop led-effects row, add Wokwi prose section
               : Write docs/architecture.md — threading model, MQTT callback, MqttBuilder subscriptions
               : Write docs/wokwi-simulation.md — what is modelled, CI usage, limits
               : OTA failure injection on hardware — power pulls during download and before restart, forced health deadline, update during pending verify (docs/features/archive/ota-mvp-v1.md Validation)

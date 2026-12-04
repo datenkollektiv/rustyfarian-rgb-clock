@@ -46,8 +46,8 @@ rustyfarian-esp-idf-ws2812 = "0.10"
 # juggler must use the same version, so the graph has ONE juggler and the parity
 # traits stay one type (docs/adr/006-one-clock-app-on-both-tiers.md).
 # `default = []`, so an explicit feature list is required. The DDI client is not here:
-# the firmware feature `ddi-lab` adds `ota-ddi` and `ota-ddi-insecure-http`
-# (docs/adr/007-ddi-is-the-only-ota-path.md), so the default build carries no OTA code.
+# the firmware feature `ddi-lab` adds `ota-ddi` (docs/adr/007-ddi-is-the-only-ota-path.md),
+# so the default build carries no OTA code.
 rustyfarian-esp-idf-network = { version = "0.9", default-features = false, features = ["wifi", "mqtt", "provisioning"] }
 
 # Platform-agnostic juggler traits (`NetworkLink`, `MqttClient`) for the shared clock app,
@@ -84,12 +84,16 @@ opt-level = "z"
 
 [features]
 default = []
-# Lab image: polls the DDI server over plain HTTP and takes firmware updates from it.
-# Needs `DDI_BASE_URL` at build time (`build.rs` refuses a build without it). The default
-# image carries no OTA code. Built by `just build-lab`.
+# Fleet lab image: polls the DDI server over https only and takes firmware updates from it.
+# The only trust anchor is the fleet root R1 (`certs/fleet-root-r1.crt`, ADR-010); upstream's
+# plain-HTTP opt-in `ota-ddi-insecure-http` stays off, so an `http://` base URL is refused.
+# Needs an `https://` `DDI_BASE_URL` at build time (`build.rs` refuses a build without it).
+# Its one MQTT session (tick and nudge) is mqtts with the same anchor, to the broker compiled
+# in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT` (ADR-011); the stored broker is ignored.
+# The default image carries no OTA code and keeps plain MQTT. Built by `just build-lab`.
 ddi-lab = [
     "rustyfarian-esp-idf-network/ota-ddi",
-    "rustyfarian-esp-idf-network/ota-ddi-insecure-http",
+    "rustyfarian-esp-idf-network/mqtt-tls",
 ]
 # Demo-only lab image: never passes its health check and restarts after 15 s, so the
 # bootloader rolls back to the previous slot. Built by `just build-unhealthy`; never

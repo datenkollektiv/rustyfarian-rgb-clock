@@ -1,5 +1,7 @@
 #[path = "build_support/clock_floor.rs"]
 mod clock_floor;
+#[path = "build_support/clock_floor_build.rs"]
+mod clock_floor_build;
 #[path = "build_support/tick_topic.rs"]
 mod tick_topic;
 
@@ -78,62 +80,35 @@ fn main() {
     }
     println!("cargo:rustc-env=TICK_TOPIC={tick_topic}");
 
-    // The wall-clock floor: a clock below it is treated as unset, so TLS never trusts a
-    // time that predates this build. `SOURCE_DATE_EPOCH` (release bundles set it), else the
-    // HEAD commit time, else a fixed fallback with a warning. Resolution lives in
-    // `build_support/clock_floor.rs` so `just clock-floor-tests` can unit-test it.
-    println!("cargo:rerun-if-changed=build_support/clock_floor.rs");
-    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
-    let git_path = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    let head_ref = git_path(&["symbolic-ref", "-q", "HEAD"]);
-    let mut watched = vec![git_path(&["rev-parse", "--git-path", "HEAD"])];
-    if let Some(r) = &head_ref {
-        watched.push(git_path(&["rev-parse", "--git-path", r]));
-    }
-    for p in watched.into_iter().flatten() {
-        if std::path::Path::new(&p).exists() {
-            println!("cargo:rerun-if-changed={p}");
-        }
-    }
-    let source_date_epoch = std::env::var("SOURCE_DATE_EPOCH").ok();
-    let commit_time = std::process::Command::new("git")
-        .args(["log", "-1", "--format=%ct", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok());
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let floor = clock_floor::resolve(
-        source_date_epoch.as_deref(),
-        commit_time.as_deref(),
-        now_secs,
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    if floor.used_fallback {
-        println!(
-            "cargo:warning=no SOURCE_DATE_EPOCH and no commit time: the clock floor falls back to 2024-01-01; set SOURCE_DATE_EPOCH for a release image"
-        );
-    }
-    println!("cargo:rustc-env=CLOCK_FLOOR_SECS={}", floor.secs);
+    // The wall-clock floor, shared with the esp-hal build script. Reading and emitting it
+    // lives in `build_support/clock_floor_build.rs`; the decision logic in
+    // `build_support/clock_floor.rs` is unit-tested by `just clock-floor-tests`.
+    clock_floor_build::emit("build_support");
 
     // The SNTP server, baked by `env!` in main.rs. The trimmed value is re-emitted so the
-    // guard and the use site see the same string.
+    // guard and the use site see the same string. No server is built in: without one the
+    // default image starts no SNTP (its time is the MQTT tick), and a lab build is refused,
+    // because its TLS clients wait for the wall clock.
     println!("cargo:rerun-if-env-changed=NTP_SERVER");
     let ntp_raw = std::env::var("NTP_SERVER").ok();
     let ntp_server =
         clock_floor::resolve_ntp_server(ntp_raw.as_deref()).unwrap_or_else(|e| panic!("{e}"));
-    println!("cargo:rustc-env=NTP_SERVER={ntp_server}");
+    if ntp_server.is_none() && std::env::var_os("CARGO_FEATURE_DDI_LAB").is_some() {
+        panic!(
+            "NTP_SERVER is not set; the ddi-lab image sets its wall clock from this SNTP server before any TLS connection and has no default: set it in .env and rebuild"
+        );
+    }
+    println!(
+        "cargo:rustc-env=NTP_SERVER={}",
+        ntp_server.as_deref().unwrap_or("")
+    );
+
+    // `src/ota/mod.rs` refuses a lab build without certificate validity dates. The cfg comes
+    // from esp-idf-sys (`embuild::espidf::sysenv::output` below), which declares to rustc
+    // only the options that are set, so name these for `unexpected_cfgs`.
+    println!("cargo:rustc-check-cfg=cfg(esp_idf_mbedtls_have_time_date)");
+    println!("cargo:rustc-check-cfg=cfg(esp_idf_esp_tls_skip_server_cert_verify)");
+    println!("cargo:rustc-check-cfg=cfg(esp_idf_mqtt_transport_ssl)");
 
     // The DDI server the lab image polls, baked by `env!` in `src/ota/mod.rs`. Required
     // only for `ddi-lab`, so the default build needs no `.env` entry. The trimmed value is
@@ -146,18 +121,35 @@ fn main() {
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| {
                 panic!(
-                    "DDI_BASE_URL is not set; the ddi-lab image polls the DDI server at this base URL (with the tenant path, e.g. http://host:8080/DEFAULT): set it in .env and rebuild"
+                    "DDI_BASE_URL is not set; the ddi-lab image polls the DDI server at this base URL (with the tenant path, e.g. https://host:9443/DEFAULT): set it in .env and rebuild"
                 )
             });
         // The value itself stays out of the message. Everything else about the URL is
-        // checked by the client at boot; the scheme is checked here because `https://`
-        // is the likely slip and would otherwise ship in a bundle that refuses to start.
-        if !base_url.starts_with("http://") {
+        // checked by the client at boot; the scheme is checked here because a left-over
+        // `http://` is the likely slip and would otherwise ship in a bundle that refuses
+        // to start: the image is https-only and the client never falls back.
+        if !base_url.starts_with("https://") {
             panic!(
-                "DDI_BASE_URL must start with http://: the ddi-lab image has no TLS yet and the DDI client refuses any other scheme at boot; fix it in .env"
+                "DDI_BASE_URL must start with https://: the ddi-lab image talks TLS only and the DDI client refuses any other scheme at boot; fix it in .env"
             );
         }
         println!("cargo:rustc-env=DDI_BASE_URL={base_url}");
+    }
+
+    // The broker the lab image dials over mqtts, baked by `env!` in `src/ota/mod.rs`; the
+    // broker stored by the portal is ignored there. Separate from the `MQTT_HOST` and
+    // `MQTT_PORT` portal prefills on purpose: a plain broker from `.env` must never reach a
+    // fleet image. The firmware parses the re-emitted values with the same
+    // `clock_pure::parse_fleet_broker`, so guard and use site cannot disagree.
+    println!("cargo:rerun-if-env-changed=FLEET_MQTT_HOST");
+    println!("cargo:rerun-if-env-changed=FLEET_MQTT_PORT");
+    if std::env::var_os("CARGO_FEATURE_DDI_LAB").is_some() {
+        let host = std::env::var("FLEET_MQTT_HOST").ok();
+        let port = std::env::var("FLEET_MQTT_PORT").ok();
+        let broker = clock_pure::parse_fleet_broker(host.as_deref(), port.as_deref())
+            .unwrap_or_else(|e| panic!("{e}; set it in .env and rebuild"));
+        println!("cargo:rustc-env=FLEET_MQTT_HOST={}", broker.host);
+        println!("cargo:rustc-env=FLEET_MQTT_PORT={}", broker.port);
     }
 
     // Soft or sharp hands, baked by `option_env!` in main.rs. The firmware parses it with the

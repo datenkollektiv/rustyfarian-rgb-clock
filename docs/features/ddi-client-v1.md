@@ -15,15 +15,15 @@ Requested by the fleet on 2026-11-23; ESP-IDF tier only.
 | Decision | Reason | Rejected Alternative |
 |:---------|:-------|:---------------------|
 | DDI replaces MQTT OTA in the tree now | One OTA path; no install authority over MQTT | MQTT OTA stays the default image |
-| Feature `ddi-lab` = `ota-ddi` + `ota-ddi-insecure-http` | The lab opt-in is a build-time choice only | A runtime or portal switch |
+| Feature `ddi-lab` = `ota-ddi` + `ota-ddi-insecure-http` (since ADR-010: `ota-ddi` only, https only) | The lab opt-in is a build-time choice only | A runtime or portal switch |
 | Default build carries no OTA code | No TLS yet, and the image is at 89% of its slot | `ota-ddi` in every image |
 | `DDI_BASE_URL` compiled in; `build.rs` requires it for `ddi-lab` | Upstream has no portal field for it | Portal extra |
 | `DeviceName::MacSuffixed("rgb-clock")` in every build | One id per clock | Operator-typed names |
 | Token read from the portal extra `ddi_token` | One token per device, handed over at enrolment | Compile-time `DDI_TOKEN` |
 | Lab image without a valid token opens the portal | An image that cannot update must not run silently | Run the clock with OTA off |
 | Any lab startup error restarts the device after 5 s | Returning from `main` leaves a pending image unverified | Park with OTA off |
-| `build.rs` refuses a `DDI_BASE_URL` that is not `http://` | An `https://` URL would ship in a bundle that cannot start | Validate only at boot |
-| Runtime starts at link-up or the failure deadline | A poll before link-up costs a back-off of 5 min or more | Start right after boot |
+| `build.rs` refuses a `DDI_BASE_URL` that is not `http://` (since ADR-010: not `https://`) | A URL of the wrong scheme would ship in a bundle that cannot start | Validate only at boot |
+| Runtime starts at link-up or the failure deadline (since ADR-010: and only with the wall clock at the build-time floor) | A poll before link-up costs a back-off of 5 min or more | Start right after boot |
 | Nudge topic fed from `IdfHooks::other_message` | Bench deployments do not wait out the poll sleep | No nudge |
 | `unhealthy` implies `ddi-lab`, keeps the 15 s fail-fast | The rollback demo stays short | Upstream's 120 s default |
 | `just ddi-bundle` replaces the `ota-*` recipes | Fleet ingest takes `.bin` plus three sidecars | Keep `manifest.json` staging |

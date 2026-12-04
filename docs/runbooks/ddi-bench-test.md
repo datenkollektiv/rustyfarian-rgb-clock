@@ -22,12 +22,12 @@ Read the MAC address with `espflash board-info`, and use the same id everywhere 
 ### Base URL
 
 The board reaches the server through `DDI_BASE_URL`, compiled in at build time.
-Point it either at the lab server directly, or at the lab proxy from `just ddi-proxy` (default port 8090).
-The proxy is optional; it throttles artifacts so that the cancel and reset cases have a window.
+The image talks https only and trusts only the fleet root R1, so the URL must be `https://` and name the server as its certificate does.
+The plain-HTTP lab proxy from `just ddi-proxy` cannot serve this image; the cancel and reset cases need a throttle behind a server with an R1 leaf.
 Export it once in the `rgb-clock` shell, and the build and bundle recipes below read it from there.
 
 ```sh
-export DDI_BASE_URL=http://<lab-host>:<port>/DEFAULT
+export DDI_BASE_URL=https://<lab-host>:<port>/DEFAULT
 ```
 
 ### Operator shell
@@ -143,7 +143,7 @@ Expect these lines in the capture, in this order, for that action id:
 
 1. `[ota] deployment <id> admitted: version 0.3.1, <n> bytes`
 2. `[ota] attempt <n> begun for action <id>`
-3. `DDI download from http://`
+3. `DDI download from https://`
 4. `[ota] action <id>: boot slot selected; restarting in <ms> ms`
 5. The board boots the new image.
 6. `[ota] image 0.3.1 is healthy; the slot is marked valid`
@@ -188,6 +188,7 @@ Expect these lines for that action id:
 1. `[ota] deployment <id> admitted: version 0.3.2`
 2. The board boots `0.3.2`, never turns healthy, and reaches the 15 s deadline.
 3. `[ota] health deadline reached with the slot still pending; rolling back`
+   When SNTP has not set the wall clock within the 15 s, the line is `The running image is pending verification and the wall clock is still unset at the health failure deadline; rolling back` instead, and the server records a bootloader rollback.
 4. The board boots `0.3.1` again.
 5. `[ota] verdict for action <id> delivered; the action is closed`
 
@@ -229,7 +230,9 @@ The feature doc asks what this line reports on the C6, so note its exact text.
 | The portal opens after a `ddi-lab` flash | `ddi_token` is missing or is not 32 to 64 lowercase hex characters | Enter the token from the fleet operator and save |
 | `DDI poll answered: Unauthorized` | The device token does not match the target, or target-token auth is off | Re-run `just ddi-ensure-target` with the same `DDI_TOKEN`, and `just ddi-tenant-init` |
 | `DDI poll answered: NotFound` | No target exists for the device id | Set `DDI_CONTROLLER_ID` to the device id, then run `just ddi-ensure-target` |
-| `DDI base URL refused` | An `https://` base URL, which the client does not support yet | Use `http://` in a `ddi-lab` build; TLS is a later round |
+| Build fails in `build.rs`: `DDI_BASE_URL must start with https://` | A left-over `http://` base URL | Use the `https://` URL of the DDI server; the image never talks plain HTTP |
+| `Wall clock still below the build-time floor` and no DDI poll | SNTP has not set the clock, so no TLS connect is allowed | Check that UDP 123 to the NTP server (`NTP_SERVER`) is reachable from the clock's network |
+| Every DDI poll fails with the server unreachable while the link is up | The TLS handshake failed: the server leaf is not issued by R1, is expired, or its name differs from the URL host | Check the leaf with `openssl s_client -connect <lab-host>:<port> -CAfile certs/fleet-root-r1.crt -verify_hostname <lab-host>` |
 | `ddi-assign` says the bundle is missing | The bundle was not copied under the device id in the network checkout | Repeat the copy step, or check the file names |
 | `ddi-assign` says no action was created | The same set is already installed or running on the target | Use a new version, or run `just ddi-target-reset` to start the target over |
 | `module ... holds an artifact with sha256 ...` | A rebuilt image was given a version that was already uploaded | Build and publish under a new version |

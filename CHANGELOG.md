@@ -7,6 +7,20 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the `ddi-lab` image talks to the DDI server over https only, with the fleet root R1 (`certs/fleet-root-r1.crt`) as its one trust anchor (ADR-010); `DDI_BASE_URL` must be `https://`, and an `http://` URL fails the build.
+- The `ddi-lab` DDI client starts only once the wall clock has reached the build-time floor; a pending image whose clock is still unset at the 120 s health deadline rolls back, and SNTP restarts at link-up so the clock is set a few seconds after it.
+- **Breaking:** the `ddi-lab` image takes the tick and the nudge over mqtts only, with the same trust anchor, from a broker compiled in (`FLEET_MQTT_HOST`, required, and `FLEET_MQTT_PORT`, default 8883; ADR-011); the broker host, port and client id stored by the portal are ignored.
+- The `ddi-lab` image starts its MQTT session and the clock app only once the wall clock has reached the build-time floor, so the ring stays dark until then.
+- **Breaking:** no NTP server is built in any more: `NTP_SERVER` is required for `ddi-lab` builds, as is `FLEET_MQTT_HOST`, and the default image starts SNTP only when `NTP_SERVER` is set.
+- The firmware's TLS offer is TLS 1.2 with ECDHE-ECDSA on P-256 only, with certificate validity dates checked (`CONFIG_MBEDTLS_HAVE_TIME_DATE`).
+
+### Added
+
+- `just trust-anchor-check` (part of `just verify`): the compiled-in trust anchor is exactly the fleet root R1.
+- The esp-hal `fleet` image for the ESP32-C3 (`just build-hal-fleet`, `flash-hal-fleet`, `check-hal-fleet`, `clippy-hal-fleet` and `verify-hal-fleet`): mqtts to a broker compiled in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`, with the fleet root R1, SNTP with the build-time floor from `NTP_SERVER`, and the nudge topic logged (ADR-011); opt-in, the default esp-hal image is unchanged, and the build needs CMake and clang.
+
 ## [0.4.0] - 2026-12-04
 
 Wave: `2026-12`

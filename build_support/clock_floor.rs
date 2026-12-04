@@ -10,9 +10,6 @@ pub const FALLBACK_FLOOR_SECS: u64 = 1_704_067_200;
 /// How far past the build host's clock a floor may sit before the build refuses it.
 pub const MAX_FUTURE_SKEW_SECS: u64 = 86_400;
 
-/// NTP server used when `NTP_SERVER` is unset or blank.
-pub const DEFAULT_NTP_SERVER: &str = "ntp.clusterhat.rustbox";
-
 /// A resolved floor and whether it came from the fixed fallback.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Floor {
@@ -67,13 +64,14 @@ pub fn resolve(
 
 /// Returns the NTP server for a raw `NTP_SERVER` value.
 ///
-/// Unset, empty, or whitespace-only means the default. A set value is trimmed and
-/// must be a dotted IPv4 address or a hostname (at most 253 characters, labels of
-/// 1 to 63 letters, digits, or inner hyphens). The firmware trims the same way.
-pub fn resolve_ntp_server(raw: Option<&str>) -> Result<String, String> {
+/// Unset, empty, or whitespace-only means none: no server is built in, and the firmware
+/// then starts no SNTP. A set value is trimmed and must be a dotted IPv4 address or a
+/// hostname (at most 253 characters, labels of 1 to 63 letters, digits, or inner
+/// hyphens). The firmware trims the same way.
+pub fn resolve_ntp_server(raw: Option<&str>) -> Result<Option<String>, String> {
     let server = match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => s,
-        None => return Ok(DEFAULT_NTP_SERVER.to_string()),
+        None => return Ok(None),
     };
     let label_ok = |l: &str| {
         (1..=63).contains(&l.len())
@@ -90,7 +88,7 @@ pub fn resolve_ntp_server(raw: Option<&str>) -> Result<String, String> {
             .next()
             .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()) && !all_numeric);
     if valid {
-        Ok(server.to_string())
+        Ok(Some(server.to_string()))
     } else {
         Err(format!(
             "NTP_SERVER=\"{server}\" must be a hostname or an IPv4 address (letters, digits, hyphens and dots, labels up to 63 characters)"
@@ -172,21 +170,19 @@ mod tests {
     }
 
     #[test]
-    fn ntp_server_default_and_valid_values() {
-        assert_eq!(resolve_ntp_server(None).unwrap(), "ntp.clusterhat.rustbox");
-        assert_eq!(
-            resolve_ntp_server(Some("  \t")).unwrap(),
-            "ntp.clusterhat.rustbox"
-        );
-        assert_eq!(
-            resolve_ntp_server(Some(" 192.168.1.1 ")).unwrap(),
-            "192.168.1.1"
-        );
-        assert_eq!(
-            resolve_ntp_server(Some("pool.ntp.org")).unwrap(),
-            "pool.ntp.org"
-        );
-        assert_eq!(resolve_ntp_server(Some("ntp-1")).unwrap(), "ntp-1");
+    fn ntp_server_none_and_valid_values() {
+        assert_eq!(resolve_ntp_server(None).unwrap(), None);
+        assert_eq!(resolve_ntp_server(Some("  \t")).unwrap(), None);
+        for (raw, expected) in [
+            (" 192.168.1.1 ", "192.168.1.1"),
+            ("pool.ntp.org", "pool.ntp.org"),
+            ("ntp-1", "ntp-1"),
+        ] {
+            assert_eq!(
+                resolve_ntp_server(Some(raw)).unwrap().as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

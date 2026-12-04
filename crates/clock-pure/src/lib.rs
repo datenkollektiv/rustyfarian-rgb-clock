@@ -491,6 +491,33 @@ pub const fn is_wall_clock_set(now_secs: u64, floor_secs: u64) -> bool {
     now_secs >= floor_secs
 }
 
+/// What the fleet image does about starting its DDI client ([`ddi_start_gate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DdiStartGate {
+    /// Keep waiting: the failure deadline has not passed and the clock or the link is missing.
+    Wait,
+    /// Start the DDI client.
+    Start,
+    /// The failure deadline has passed and the wall clock is still below the floor: the
+    /// client must not start, so a pending image rolls back and a valid one keeps waiting.
+    ClockUnsetAtDeadline,
+}
+
+/// Decides whether the DDI client may start.
+///
+/// TLS judges certificate dates against the wall clock, so the client never starts while
+/// the clock is below the build-time floor (`clock_set` is [`is_wall_clock_set`]), however
+/// long that takes. With a set clock it starts at link-up, or at the failure deadline
+/// without a link, where the health policy must still run.
+#[must_use]
+pub const fn ddi_start_gate(link_up: bool, clock_set: bool, deadline_passed: bool) -> DdiStartGate {
+    match (clock_set, link_up || deadline_passed, deadline_passed) {
+        (true, true, _) => DdiStartGate::Start,
+        (false, _, true) => DdiStartGate::ClockUnsetAtDeadline,
+        _ => DdiStartGate::Wait,
+    }
+}
+
 /// Returns the trimmed `value` when it is set and non-blank, else `fallback`.
 ///
 /// Used for build-time portal prefills so a padded env var cannot ship
@@ -691,6 +718,111 @@ pub fn parse_hands(raw: Option<&str>) -> Result<RenderMode, HandsParseError> {
         Some("soft") => Ok(RenderMode::Soft),
         Some(_) => Err(HandsParseError),
     }
+}
+
+/// The broker port a fleet image dials when `FLEET_MQTT_PORT` is not set: MQTT over TLS.
+pub const DEFAULT_FLEET_MQTT_PORT: u16 = 8883;
+/// The plain MQTT port, which a fleet image never dials.
+const PLAIN_MQTT_PORT: u16 = 1883;
+/// Longest DNS name, which is also the TLS stack's limit for a server name.
+const MAX_HOST_LEN: usize = 253;
+/// Longest label of a DNS name.
+const MAX_LABEL_LEN: usize = 63;
+
+/// The broker a fleet image has compiled in ([`parse_fleet_broker`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FleetBroker<'a> {
+    /// A DNS name, the one the broker's certificate must carry.
+    pub host: &'a str,
+    /// The MQTT over TLS port.
+    pub port: u16,
+}
+
+/// Why [`parse_fleet_broker`] refused a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetBrokerError {
+    /// No host: a fleet image has no default broker, so the build must name one.
+    MissingHost,
+    /// The host is not a plain DNS name: it has a scheme, a port, another character
+    /// outside letters, digits, `.` and `-`, an empty label or one that starts or ends
+    /// with `-` or is longer than 63 bytes, is longer than 253 bytes, or is an IP address.
+    Host,
+    /// The port is not a number from 1 to 65535, or it is the plain MQTT port 1883.
+    Port,
+}
+
+impl core::fmt::Display for FleetBrokerError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingHost => f.write_str(
+                "FLEET_MQTT_HOST is not set; the fleet image dials this broker over MQTT with TLS and has no default",
+            ),
+            Self::Host => f.write_str(
+                "FLEET_MQTT_HOST must be a DNS name without scheme or port (letters, digits, `.` and `-`), not an IP address: the broker certificate is checked against it",
+            ),
+            Self::Port => f.write_str(
+                "FLEET_MQTT_PORT must be a port from 1 to 65535 and not 1883: the fleet image talks MQTT over TLS only",
+            ),
+        }
+    }
+}
+
+/// Parses the build-time broker of a fleet image, `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`.
+///
+/// The host is required: no broker name is built in. An absent or blank port takes
+/// [`DEFAULT_FLEET_MQTT_PORT`]. The host must be a DNS name, because TLS checks the broker certificate against it and
+/// a fleet certificate names no IP address. `build.rs` and the firmware both call this, so
+/// the guard and the use site cannot disagree.
+///
+/// # Errors
+///
+/// Returns [`FleetBrokerError`] for an absent or blank host, a host that is not a DNS
+/// name, and a port that does not parse, is 0, or is the plain MQTT port.
+///
+/// # Example
+///
+/// ```
+/// use clock_pure::{parse_fleet_broker, FleetBrokerError};
+///
+/// let broker = parse_fleet_broker(Some(" broker.example "), None).unwrap();
+/// assert_eq!((broker.host, broker.port), ("broker.example", 8883));
+/// assert_eq!(parse_fleet_broker(None, None), Err(FleetBrokerError::MissingHost));
+/// assert_eq!(parse_fleet_broker(Some("192.0.2.7"), None), Err(FleetBrokerError::Host));
+/// assert_eq!(parse_fleet_broker(Some("broker.example"), Some("1883")), Err(FleetBrokerError::Port));
+/// ```
+pub fn parse_fleet_broker<'a>(
+    host: Option<&'a str>,
+    port: Option<&str>,
+) -> Result<FleetBroker<'a>, FleetBrokerError> {
+    let host = match host.map(str::trim_ascii) {
+        None | Some("") => return Err(FleetBrokerError::MissingHost),
+        Some(h) => h,
+    };
+    let label_ok = |label: &str| {
+        (1..=MAX_LABEL_LEN).contains(&label.len())
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    // A last label that starts with a letter rules out every IPv4 spelling (`1.2.3.4`,
+    // `0x7f000001`); the label characters already exclude IPv6, schemes and ports.
+    let last_label_is_a_name = host
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if host.len() > MAX_HOST_LEN || !host.split('.').all(label_ok) || !last_label_is_a_name {
+        return Err(FleetBrokerError::Host);
+    }
+    let port = match port.map(str::trim_ascii) {
+        None | Some("") => DEFAULT_FLEET_MQTT_PORT,
+        Some(p) => p.parse().map_err(|_| FleetBrokerError::Port)?,
+    };
+    if port == 0 || port == PLAIN_MQTT_PORT {
+        return Err(FleetBrokerError::Port);
+    }
+    Ok(FleetBroker { host, port })
 }
 
 #[cfg(test)]
@@ -1316,6 +1448,29 @@ mod tick_tests {
     }
 
     #[test]
+    fn ddi_start_gate_never_starts_below_the_floor() {
+        use DdiStartGate::{ClockUnsetAtDeadline, Start, Wait};
+        // (link_up, clock_set, deadline_passed, expected)
+        let cases = [
+            (false, false, false, Wait),
+            (true, false, false, Wait),
+            (false, true, false, Wait),
+            (true, true, false, Start),
+            (false, false, true, ClockUnsetAtDeadline),
+            (true, false, true, ClockUnsetAtDeadline),
+            (false, true, true, Start),
+            (true, true, true, Start),
+        ];
+        for (link_up, clock_set, deadline_passed, expected) in cases {
+            assert_eq!(
+                ddi_start_gate(link_up, clock_set, deadline_passed),
+                expected,
+                "link_up={link_up} clock_set={clock_set} deadline_passed={deadline_passed}"
+            );
+        }
+    }
+
+    #[test]
     fn freshness_and_encoding() {
         assert_eq!(encode_tick_ms(0), 1);
         assert_eq!(encode_tick_ms(5), 5);
@@ -1621,5 +1776,85 @@ mod soft_tests {
         assert_eq!(RenderMode::default(), RenderMode::Sharp);
         assert_eq!(RenderMode::Sharp.default_brightness(), 10);
         assert_eq!(RenderMode::Soft.default_brightness(), 24);
+    }
+
+    #[test]
+    fn fleet_broker_is_a_dns_name_on_a_tls_port() {
+        use FleetBrokerError::{Host, MissingHost, Port};
+        const NAME: Option<&str> = Some("broker.example");
+        let label = "a".repeat(63);
+        let longest_name = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(longest_name.len(), 253);
+        assert_eq!(
+            parse_fleet_broker(Some(&longest_name), None).map(|b| b.host),
+            Ok(longest_name.as_str())
+        );
+        let long_name = format!("{longest_name}a");
+        let long_label = format!("{}.example", "a".repeat(64));
+        for host in [
+            "a..b",
+            ".a",
+            "a.",
+            "-a.example",
+            "a-.example",
+            "0x7f000001",
+            "0x7f.1",
+            "1.2.3.4a",
+            long_label.as_str(),
+        ] {
+            assert_eq!(
+                parse_fleet_broker(Some(host), None),
+                Err(FleetBrokerError::Host),
+                "{host:?}"
+            );
+        }
+        let cases = [
+            (None, None, Err(MissingHost)),
+            (Some("  "), Some("8883"), Err(MissingHost)),
+            (
+                NAME,
+                Some(""),
+                Ok(FleetBroker {
+                    host: "broker.example",
+                    port: DEFAULT_FLEET_MQTT_PORT,
+                }),
+            ),
+            (
+                Some(" broker.example "),
+                Some(" 8884 "),
+                Ok(FleetBroker {
+                    host: "broker.example",
+                    port: 8884,
+                }),
+            ),
+            (
+                Some("mqtt-1.lab"),
+                Some("65535"),
+                Ok(FleetBroker {
+                    host: "mqtt-1.lab",
+                    port: 65535,
+                }),
+            ),
+            (Some("192.0.2.7"), None, Err(Host)),
+            (Some("::1"), None, Err(Host)),
+            (Some("mqtts://broker.example"), None, Err(Host)),
+            (Some("broker.example:8883"), None, Err(Host)),
+            (Some("broker.example/path"), None, Err(Host)),
+            (Some("broker example"), None, Err(Host)),
+            (Some("br\u{f6}ker.example"), None, Err(Host)),
+            (Some(long_name.as_str()), None, Err(Host)),
+            (NAME, Some("1883"), Err(Port)),
+            (NAME, Some("0"), Err(Port)),
+            (NAME, Some("65536"), Err(Port)),
+            (NAME, Some("-1"), Err(Port)),
+            (NAME, Some("mqtts"), Err(Port)),
+        ];
+        for (host, port, expected) in cases {
+            assert_eq!(
+                parse_fleet_broker(host, port),
+                expected,
+                "{host:?} {port:?}"
+            );
+        }
     }
 }

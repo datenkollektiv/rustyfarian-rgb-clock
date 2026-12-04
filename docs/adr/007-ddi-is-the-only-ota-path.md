@@ -6,6 +6,7 @@ Accepted — 2026-11-23.
 Adopts `rustyfarian-network` ADR 027 (DDI transport scope) and the fleet DDI profile 0.4.0.
 Amends item 7 of [ADR-006](006-one-clock-app-on-both-tiers.md): the tier hook no longer takes OTA commands.
 [ADR-005](005-no-publishing-from-mqtt-callbacks.md) still governs the IDF callbacks.
+Superseded in part by [ADR-010](010-fleet-image-trusts-only-fleet-root-r1.md): the `ddi-lab` image talks https only, and the plain-HTTP opt-in in decision 2 is gone.
 
 ## Context
 

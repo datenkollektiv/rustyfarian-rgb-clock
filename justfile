@@ -21,7 +21,11 @@ host_pkgs := "-p clock-pure -p clock-app"
 # Check, lint and CI size builds are never flashed, so they fall back to a placeholder;
 # `build-lab`, `flash-lab` and `ddi-bundle` take the real one from `.env` or the shell.
 # An empty DDI_BASE_URL counts as unset: `env()` would hand the empty string to build.rs.
-ddi_check_url := if env("DDI_BASE_URL", "") == "" { "http://ddi.invalid/DEFAULT" } else { env("DDI_BASE_URL") }
+ddi_check_url := if env("DDI_BASE_URL", "") == "" { "https://ddi.invalid/DEFAULT" } else { env("DDI_BASE_URL") }
+# The same for the lab image's mqtts broker, FLEET_MQTT_HOST: required, with no default in the code.
+fleet_mqtt_check_host := if env("FLEET_MQTT_HOST", "") == "" { "mqtt.invalid" } else { env("FLEET_MQTT_HOST") }
+# And for its SNTP server, NTP_SERVER: required by `ddi-lab` builds, optional otherwise.
+ntp_check_server := if env("NTP_SERVER", "") == "" { "ntp.invalid" } else { env("NTP_SERVER") }
 
 # act: a local rustyfarian-ci checkout if RUSTYFARIAN_CI points at one, otherwise the pushed @v1.
 ci_dir := env("RUSTYFARIAN_CI", "")
@@ -90,7 +94,7 @@ _default:
 
 # read-only, offline, host-only gate: partition and script suites, format check, host clippy and tests
 [group("composite")]
-verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests wokwi-check-tests fmt-check clippy-pure test
+verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests trust-anchor-check portal-psk-tests wokwi-check-tests fmt-check clippy-pure test
 
 # device gate: check and lint the ESP-IDF firmware for the C6 target (default, `ddi-lab` and the unhealthy demo feature)
 [group("composite")]
@@ -111,7 +115,7 @@ ci: verify deny verify-fw
 build example="idf_c6_rgb_clock":
     scripts/build.sh "{{ example }}"
 
-# build the lab-only DDI image (DDI client over plain HTTP; needs DDI_BASE_URL in `.env` or the shell); never a release image
+# build the lab-only DDI image (DDI client over https only, fleet root R1; needs an https:// DDI_BASE_URL in `.env` or the shell); never a release image
 [group("build")]
 build-lab example="idf_c6_rgb_clock":
     scripts/build.sh "{{ example }}" --features ddi-lab
@@ -129,7 +133,7 @@ check example="idf_c6_rgb_clock":
     eval "$(scripts/chip-env.sh '{{ example }}')"
     printf 'Checking %s (MCU=%s, target=%s)...\n' '{{ example }}' "$MCU" "$TARGET"
     MCU="$MCU" cargo check --target "$TARGET"
-    MCU="$MCU" DDI_BASE_URL={{ quote(ddi_check_url) }} cargo check --target "$TARGET" --features ddi-lab
+    MCU="$MCU" DDI_BASE_URL={{ quote(ddi_check_url) }} FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} cargo check --target "$TARGET" --features ddi-lab
 
 # validate partitions.csv against ESP-IDF alignment, capacity, and NVS-stability rules
 [group("build")]
@@ -180,6 +184,11 @@ tick-topic-tests:
 [group("build")]
 clock-floor-tests:
     @scripts/clock-floor-tests.sh
+
+# check that certs/fleet-root-r1.crt is exactly the fleet root R1, the `ddi-lab` image's one trust anchor
+[group("build")]
+trust-anchor-check:
+    @scripts/trust-anchor-check.sh
 
 # generate the real flashable app image for a chip target and check it fits both OTA slots (needs a prior `just build`)
 [group("build")]
@@ -284,6 +293,16 @@ write-partition-table:
 [group("flash")]
 write-portal-psk tier="idf":
     scripts/portal-psk.sh "{{ tier }}"
+
+# join a clock's provisioning access point from this machine with the stored portal password, then wait for the portal (clock: device id, its last four characters, or MAC; optional with one clock on file)
+[group("flash")]
+portal-open clock="":
+    @scripts/portal-open.sh "{{ clock }}"
+
+# fill in the provisioning portal of the clock whose access point this machine has joined: keeps the prefilled values, asks for the passwords (and the DDI token) without echo; PORTAL_* variables override
+[group("flash")]
+portal-submit url="http://192.168.4.1":
+    @scripts/portal-submit.sh "{{ url }}"
 
 # print the esp-idf-sys-built bootloader path that `just flash` will use for a chip target (e.g. idf_c6_rgb_clock, idf_c3_rgb_clock)
 [group("flash")]
@@ -414,7 +433,7 @@ build-hal chip="c3":
     export ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM={{ hal_stack_min }}
     cargo +esp build --release {{ hal_flags }} --target "$HAL_TARGET" --features "$HAL_FEATURE"
 
-# check the bare-metal app image ends before the portal PSK sector at 0x3a0000 (needs a prior `just build-hal`; flash-hal runs it too)
+# check the bare-metal app image ends before the portal PSK sector at 0x3a0000 (measures the release ELF built last, default or fleet; needs a prior `just build-hal` or `build-hal-fleet`; flash-hal runs it too)
 [group("hal")]
 image-check-hal chip="c3":
     scripts/check-hal-image-size.sh '{{ chip }}' '{{ hal_dir }}'
@@ -438,6 +457,54 @@ clean-hal:
 [group("hal")]
 verify-hal chip="c3": (check-hal chip) (clippy-hal chip)
 
+# type-check the bare-metal fleet image (`fleet` feature: mqtts, SNTP, Mbed TLS) for a chip, with placeholder FLEET_MQTT_HOST and NTP_SERVER (e.g. c3)
+[group("hal")]
+check-hal-fleet chip="c3":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    chip_env="$(scripts/hal-chip-env.sh '{{ chip }}')"
+    eval "$chip_env"
+    export ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM={{ hal_stack_min }}
+    scripts/esp-clang.sh cmake >/dev/null
+    CLANG_PATH="$(scripts/esp-clang.sh path)"
+    export CLANG_PATH
+    FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} cargo +esp check {{ hal_flags }} --target "$HAL_TARGET" --features "$HAL_FEATURE,fleet" --bins
+
+# lint the bare-metal fleet image for a chip with warnings-as-errors, with placeholder FLEET_MQTT_HOST and NTP_SERVER (e.g. c3)
+[group("hal")]
+clippy-hal-fleet chip="c3":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    chip_env="$(scripts/hal-chip-env.sh '{{ chip }}')"
+    eval "$chip_env"
+    export ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM={{ hal_stack_min }}
+    scripts/esp-clang.sh cmake >/dev/null
+    CLANG_PATH="$(scripts/esp-clang.sh path)"
+    export CLANG_PATH
+    FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} cargo +esp clippy {{ hal_flags }} --target "$HAL_TARGET" --features "$HAL_FEATURE,fleet" --bins -- -D warnings
+
+# build the bare-metal fleet image for a chip, always --release, after checking the trust anchor is the fleet root R1; the real FLEET_MQTT_HOST and NTP_SERVER come from `.env` or the shell (e.g. c3)
+[group("hal")]
+build-hal-fleet chip="c3": trust-anchor-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    chip_env="$(scripts/hal-chip-env.sh '{{ chip }}')"
+    eval "$chip_env"
+    export ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM={{ hal_stack_min }}
+    scripts/esp-clang.sh cmake >/dev/null
+    CLANG_PATH="$(scripts/esp-clang.sh path)"
+    export CLANG_PATH
+    cargo +esp build --release {{ hal_flags }} --target "$HAL_TARGET" --features "$HAL_FEATURE,fleet"
+
+# bare-metal fleet gate: type-check and lint the fleet image for a chip (not part of `verify`: needs the esp toolchain, clang and CMake) (e.g. c3)
+[group("hal")]
+verify-hal-fleet chip="c3": (check-hal-fleet chip) (clippy-hal-fleet chip)
+
+# build and flash the bare-metal fleet image for a chip, no monitor; flashes the ELF that `build-hal-fleet` just wrote (e.g. c3)
+[group("hal")]
+flash-hal-fleet chip="c3": (build-hal-fleet chip)
+    scripts/flash-hal.sh '{{ chip }}' '{{ hal_dir }}' '{{ idf_dir }}'
+
 # ── Code Quality ─────────────────────────────────────────────────────────────
 
 # format all code
@@ -457,8 +524,8 @@ clippy example="idf_c6_rgb_clock":
     set -euo pipefail
     eval "$(scripts/chip-env.sh '{{ example }}')"
     MCU="$MCU" cargo clippy --target "$TARGET" -- -D warnings
-    MCU="$MCU" DDI_BASE_URL={{ quote(ddi_check_url) }} cargo clippy --target "$TARGET" --features ddi-lab -- -D warnings
-    MCU="$MCU" DDI_BASE_URL={{ quote(ddi_check_url) }} cargo clippy --target "$TARGET" --features unhealthy -- -D warnings
+    MCU="$MCU" DDI_BASE_URL={{ quote(ddi_check_url) }} FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} cargo clippy --target "$TARGET" --features ddi-lab -- -D warnings
+    MCU="$MCU" DDI_BASE_URL={{ quote(ddi_check_url) }} FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} cargo clippy --target "$TARGET" --features unhealthy -- -D warnings
 
 # run clippy on the host crates clock-pure and clock-app (host target — no ESP-IDF toolchain needed)
 [group("quality")]
@@ -595,7 +662,7 @@ ci-clippy: clippy-pure
 
 # CI job: partition table, partition-validator, flash-script and tick-topic suites, then host tests
 [group("ci")]
-ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests portal-psk-tests wokwi-check-tests test
+ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests trust-anchor-check portal-psk-tests wokwi-check-tests test
 
 # CI job: cargo-deny licenses, advisories, bans and sources
 [group("ci")]
@@ -624,7 +691,7 @@ ci-build:
     fi
     just partition-espflash-check
     # The lab image is the larger build, so it is the one that outgrows the OTA slots first.
-    DDI_BASE_URL={{ quote(ddi_check_url) }} cargo build --release --features ddi-lab
+    DDI_BASE_URL={{ quote(ddi_check_url) }} FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} cargo build --release --features ddi-lab
     just image-check
     cargo build --release
     just clippy
@@ -640,7 +707,7 @@ ci-build:
 # CI job: build the C3 firmware, lab image first, and check both images fit the OTA slots
 [group("ci")]
 ci-build-c3:
-    DDI_BASE_URL={{ quote(ddi_check_url) }} just build-lab idf_c3_rgb_clock
+    DDI_BASE_URL={{ quote(ddi_check_url) }} FLEET_MQTT_HOST={{ quote(fleet_mqtt_check_host) }} NTP_SERVER={{ quote(ntp_check_server) }} just build-lab idf_c3_rgb_clock
     just image-check idf_c3_rgb_clock
     just build idf_c3_rgb_clock
     just image-check idf_c3_rgb_clock

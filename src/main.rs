@@ -34,8 +34,9 @@ use embassy_time_queue_utils as _;
 /// `TICK_TOPIC_OVERRIDE` (see `build.rs`) to fail its health check on purpose.
 const MQTT_TOPIC: &str = env!("TICK_TOPIC");
 
-/// SNTP server, `ntp.clusterhat.rustbox` unless `NTP_SERVER` is set (validated and trimmed
-/// in `build.rs`; the use site trims again so guard and use agree).
+/// SNTP server from `NTP_SERVER` (validated and trimmed in `build.rs`; the use site trims
+/// again so guard and use agree). Empty when the build named none: the default image then
+/// starts no SNTP, and `build.rs` refuses a lab build.
 const NTP_SERVER: &str = env!("NTP_SERVER");
 
 /// The wall-clock floor in Unix seconds, from `build.rs` (`SOURCE_DATE_EPOCH`, the HEAD
@@ -282,10 +283,12 @@ fn run_clock(
     // the first tick, and the link supervisor reconnects forever. A Wi-Fi failure no
     // longer reboot-loops after a timeout; the BOOT portal is the recovery path.
     // Lab image: the DDI runtime is built before Wi-Fi (it validates every setting
-    // first) and started once the link is up; the hooks carry the nudge intake, which
+    // first) and started once the clock is set and the link is up, or at the health
+    // failure deadline without a link; the app, and with it
+    // the rainbow, starts only after the clock wait. The hooks carry the nudge intake, which
     // never publishes (ADR 005).
     #[cfg(feature = "ddi-lab")]
-    let lab = {
+    let mut lab = {
         let token = ota::token(boot.config())?;
         ota::Lab::prepare(lab_boot, FIRMWARE_VERSION, boot.device_name(), token)?
     };
@@ -303,28 +306,53 @@ fn run_clock(
     // server, never the `Default` pool. The handle stays bound until the park loop, because
     // dropping it stops the service. The callback does not name the server.
     let ntp_server = NTP_SERVER.trim();
-    let _sntp = match EspSntp::new_with_callback(
-        &SntpConf {
-            servers: [ntp_server],
-            operating_mode: OperatingMode::Poll,
-            sync_mode: SyncMode::Immediate,
-        },
-        |synced| {
-            if is_wall_clock_set(synced.as_secs(), clock_floor_secs()) {
-                log::info!("SNTP: wall clock set, at or above the build-time floor");
-            } else {
-                log::info!("SNTP: synced, but the wall clock is still below the build-time floor");
+    let _sntp = if ntp_server.is_empty() {
+        log::info!("No NTP server compiled in (NTP_SERVER); SNTP is off");
+        None
+    } else {
+        match EspSntp::new_with_callback(
+            &SntpConf {
+                servers: [ntp_server],
+                operating_mode: OperatingMode::Poll,
+                sync_mode: SyncMode::Immediate,
+            },
+            |synced| {
+                if is_wall_clock_set(synced.as_secs(), clock_floor_secs()) {
+                    log::info!("SNTP: wall clock set, at or above the build-time floor");
+                } else {
+                    log::info!(
+                        "SNTP: synced, but the wall clock is still below the build-time floor"
+                    );
+                }
+            },
+        ) {
+            Ok(sntp) => Some(sntp),
+            Err(e) => {
+                log::warn!("SNTP unavailable ({e}); the wall clock stays unset");
+                None
             }
-        },
-    ) {
-        Ok(sntp) => Some(sntp),
-        Err(e) => {
-            log::warn!("SNTP unavailable ({e}); the wall clock stays unset");
-            None
         }
     };
 
-    let mqtt_config = boot.mqtt_config();
+    // Lab image: neither TLS client may exist while the wall clock is below the build-time
+    // floor, so the MQTT session is built only after this wait. The ring stays dark
+    // meanwhile; the clock app starts after the session.
+    #[cfg(feature = "ddi-lab")]
+    lab.await_clock();
+
+    #[cfg_attr(not(feature = "ddi-lab"), allow(unused_mut))]
+    let mut mqtt_config = boot.mqtt_config();
+    // Lab image: the broker is compiled in and the client id is the device id, which is
+    // also the user name the portal enforces. The stored host, port and client id are
+    // ignored, so a record that names a plain broker cannot keep the image off mqtts
+    // (ADR-011). User and password stay the stored ones.
+    #[cfg(feature = "ddi-lab")]
+    {
+        let broker = lab.broker();
+        mqtt_config.host = broker.host;
+        mqtt_config.port = broker.port;
+        mqtt_config.client_id = boot.device_name();
+    }
     // Lengths only — never the secret values. Makes a rejected (e.g. empty) host
     // or client_id diagnosable from serial without a debugger.
     log::info!(
@@ -350,8 +378,11 @@ fn run_clock(
     // receive queue, never both. The clock app drains the queue and hands every
     // non-tick topic (the DDI nudge) to `Hooks::other_message`.
     let builder = MqttBuilder::new(mqtt_config).subscribe(MQTT_TOPIC, QoS::AtLeastOnce);
+    // Lab image: with an anchor the session is `mqtts://` only and never falls back.
     #[cfg(feature = "ddi-lab")]
-    let builder = builder.subscribe(lab.nudge_topic(), QoS::AtMostOnce);
+    let builder = builder
+        .subscribe(lab.nudge_topic(), QoS::AtMostOnce)
+        .with_trust_anchor(lab.trust_anchor());
     let mqtt = builder.build(&wifi)?;
 
     // The shared clock app runs on its own thread and owns `wifi` (dropping it would
