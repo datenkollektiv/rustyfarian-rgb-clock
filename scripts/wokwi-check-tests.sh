@@ -17,7 +17,7 @@ mkdir -p "$ROOT_DIR/tmp"
 work="$(mktemp -d "$ROOT_DIR/tmp/wokwi-check-tests.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-good='I (300) boot: ESP-IDF v5.3.3
+good='I (300) boot: ESP-IDF v6.1
 E (900) rustyfarian_rgb_clock: No portal PSK: the `portal_psk` partition holds no valid record, so the portal stays closed
 I (910) rustyfarian_rgb_clock: Not provisioned'
 
@@ -95,7 +95,7 @@ done
 
 mkdir "$work/nopsk"
 write_log "$work/nopsk/startup-serial.log" "$good"
-write_log "$work/nopsk/pulse-serial.log" "I (300) boot: ESP-IDF v5.3.3"
+write_log "$work/nopsk/pulse-serial.log" "I (300) boot: ESP-IDF v6.1"
 expect 1 "missing No portal PSK line fails" success success "$work/nopsk"
 
 mkdir "$work/missing"

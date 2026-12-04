@@ -1,12 +1,13 @@
 # Roadmap
 
-*Last updated: November 2026*
+*Last updated: December 2026*
 
 A May 2026 deep-dive review confirmed the near-term tier is complete and repositioned the project.
 The rgb-clock is the **integration test fixture** for the rustyfarian workspace.
 Its testing pyramid validates that ws2812, network, and the embedded toolchain work together at every release.
 v0.2.0 shipped on 2026-05-12, establishing a stable pinned integration baseline.
 SoftAP provisioning and the A/B OTA baseline have shipped since.
+v0.4.0 shipped on 2026-12-04 on wave `2026-12`, with the WPA2 portal PSK, the DDI lab client and the first bench checks.
 
 The active work is a bare-metal esp-hal build of the clock ([`docs/features/esp-hal-clock-v1.md`](features/esp-hal-clock-v1.md)) next to the unchanged ESP-IDF firmware.
 Items move to `Ready` when they have a feature document in `docs/features/`.
@@ -29,7 +30,7 @@ Items move to `Ready` when they have a feature document in `docs/features/`.
 timeline
     title Rustyfarian RGB Clock Roadmap
 
-    Ready     : esp-hal clock — bare-metal C3 build next to the IDF firmware, M1 and M2 (provisioning, Wi-Fi, BOOT re-entry) hardware-validated, M3 MQTT tick next (broker as IPv4 literal or DNS name), OTA through the upstream esp-hal DDI client once rustyfarian-network releases it (feature-doc) (in progress)
+    Ready     : esp-hal clock — bare-metal C3 build next to the IDF firmware, M1 and M2 (provisioning, Wi-Fi, BOOT re-entry) hardware-validated, M3 MQTT tick implemented and awaiting its C3 hardware run (broker as IPv4 literal or DNS name), OTA through the upstream esp-hal DDI client once rustyfarian-network releases it (feature-doc) (in progress)
               : One clock app, two tiers — shared async tick app over the upstream parity traits, ladder logic in clock-pure, delivers M3 (ADR-006) (feature-doc) (in progress)
               : Soft hands — opt-in render mode spilling each hand across its two adjacent LEDs, sharp stays default (feature-doc) (in progress)
               : Hand shapes v2 — retained clock/config MQTT message sets mode, glow width, second-hand comet tail and brightness at runtime (feature-doc) (in progress)
