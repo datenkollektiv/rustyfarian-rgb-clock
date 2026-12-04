@@ -119,11 +119,14 @@ No `on_message` callback is registered: the clock app drains `receive()`, and ID
 **Error handling:** `anyhow::Result` + `.context()` in firmware; no `unwrap()` or `expect()` outside `main` or `#[cfg(test)]`.
 In `clock-pure`, return `Option` or a custom error type — `anyhow` must not appear there.
 
-**Embedded timing:** Use `FreeRtos::delay_ms()` inside embedded loops. `std::thread::sleep` does not yield to the FreeRTOS scheduler correctly on ESP-IDF.
+**Embedded timing:** Use `FreeRtos::delay_ms()` inside embedded loops.
+`std::thread::sleep` does not yield to the FreeRTOS scheduler correctly on ESP-IDF.
 
-**`clock-pure` must stay `no_std`:** no `Vec`, no `String`, no heap allocation. `Copy` types, arrays, and `core::` APIs only.
+**`clock-pure` must stay `no_std`:** no `Vec`, no `String`, no heap allocation.
+`Copy` types, arrays, and `core::` APIs only.
 
-**Local dev patches:** `.cargo/config.toml` is committed. To develop against sibling working trees, add a `[patch.crates-io]` section to it locally and never commit that section.
+**Local dev patches:** `.cargo/config.toml` is committed.
+To develop against sibling working trees, add a `[patch.crates-io]` section to it locally and never commit that section.
 
 **Never:** comment out failing tests, add `#[ignore]` without a documented reason, or declare a task done without running `just verify` (plus `just verify-fw` after firmware changes).
 

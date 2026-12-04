@@ -150,11 +150,12 @@ Connect with the PSK, open the captive portal, and submit your Wi-Fi + MQTT deta
 
 A clock without a portal PSK opens no access point.
 Its ring pulses red, and the serial console logs one ERROR line that starts with `No portal PSK`.
-Write the PSK over USB with the board attached: `just write-portal-psk` for the ESP-IDF clock, or `just write-portal-psk hal` for the esp-hal C3.
-If the line names a missing `portal_psk` partition, run `just write-partition-table` first, which adds only that partition row and keeps your Wi-Fi and MQTT settings.
-Reset the board after writing, because the firmware reads the PSK at boot.
-The PSK is stored encrypted in `shared-secrets/portal-psk.yaml`, and the recipe never prints it.
-`just erase-flash` also removes the PSK, so run `just flash`, then `just write-portal-psk`, before provisioning again.
+
+- Write the PSK over USB with the board attached: `just write-portal-psk` for the ESP-IDF clock, or `just write-portal-psk hal` for the esp-hal C3.
+- If the line names a missing `portal_psk` partition, run `just write-partition-table` first, which adds only that partition row and keeps your Wi-Fi and MQTT settings.
+- Reset the board after writing, because the firmware reads the PSK at boot.
+- The PSK is stored encrypted in `shared-secrets/portal-psk.yaml`, and the recipe never prints it.
+- `just erase-flash` also removes the PSK, so run `just flash`, then `just write-portal-psk`, before provisioning again.
 
 ### Reprovisioning & recovery
 
@@ -186,11 +187,13 @@ just run-hal c3
 ```
 
 The ring shows a rainbow at boot and the clock face from the first valid MQTT `tick` on, through the same shared clock app as the ESP-IDF firmware.
-SoftAP provisioning, Wi-Fi station mode and BOOT-button portal re-entry were validated on the C3 with the earlier open AP.
-The WPA2 portal and its per-device PSK still need a C3 hardware run.
-MQTT time awaits a C3 hardware run, as does a broker given as a DNS name rather than an IPv4 address.
-OTA is not in this tier yet.
-The two tiers use different partition tables and provisioning stores, so moving a board between them needs a full `just flash` and re-provisioning.
+
+- SoftAP provisioning, Wi-Fi station mode and BOOT-button portal re-entry were validated on the C3 with the earlier open AP.
+- The WPA2 portal and its per-device PSK still need a C3 hardware run.
+- MQTT time awaits a C3 hardware run, as does a broker given as a DNS name rather than an IPv4 address.
+- OTA is not in this tier yet.
+- The two tiers use different partition tables and provisioning stores, so moving a board between them needs a full `just flash` and re-provisioning.
+
 Design and milestones: [docs/features/esp-hal-clock-v1.md](docs/features/esp-hal-clock-v1.md).
 
 ## MQTT Time Format

@@ -63,7 +63,7 @@ Requested by rustbox-fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); bu
   - Threat note: SNTP is plaintext and unauthenticated, so an attacker on the path can pick any time between the floor and now; the floor does not stop a replay of an expired certificate.
     A second time source or a plausibility cap moves to T19.
   - Hardware checks still open: "wall clock set" within about 60 s of link-up on the C3 and the C6, UDP 123 to `ntp.clusterhat.rustbox` reachable, and whether lwIP SNTP retries when started before DHCP (fallback: start SNTP at link-up).
-- [ ] T15 network v0.9.0 pinned
+- [x] T15 network v0.9.0 pinned (2026-12-04, crates.io `0.9` with wave `2026-12`)
 - [ ] T18 https-only DDI with R1; the DDI transport starts only once `is_wall_clock_set(now, CLOCK_FLOOR_SECS)` holds, with a bounded wait the health deadline covers
 - [ ] T19a desk part on 0.8.0: esp-hal `rgb-clock-<mac4>` device id as its MQTT client id, `MQTT_CLIENT_ID` removed (2026-12-01, host gates only)
   - Hardware: the `MQTT client id:` boot line on esp-hal equals the ESP-IDF id of the same board; a re-entry portal still shows a stored `rgb-clock` name, which the client id ignores.
@@ -75,3 +75,4 @@ Requested by rustbox-fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); bu
 
 - 2026-11-30 — Feature doc created from fleet R19 and R20 review; decisions on PSK source, broker and floor.
 - 2026-11-30 — T20 firmware passes the host gates on both tiers (no device run); ADR-008, CHANGELOG, archive and Wokwi notes written; PSK handover decided as SOPS; bench and network upstream requests filed.
+- 2026-12-04 — T15 done: network `0.9` from crates.io with wave `2026-12` (v0.4.0).
