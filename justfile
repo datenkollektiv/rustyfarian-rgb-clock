@@ -30,6 +30,17 @@ ci_repo_flag := if ci_dir != "" { '--local-repository "datenkollektiv/rustyfaria
 # bench-flash: the rustyfarian-bench checkout whose `pi-flash` uploads to the remote bench.
 bench_dir := env("RUSTYFARIAN_BENCH_DIR", justfile_directory() / "../rustyfarian-bench")
 
+# Guided bench runner (bench, bench-list, bench-detect, bench-submit, bench-boards): a local
+# rustyfarian-bench checkout if RUSTYFARIAN_BENCH points at one, otherwise the pinned release
+# from GitHub. Not `bench_dir`: RUSTYFARIAN_BENCH_DIR only names the checkout behind `bench-flash`.
+bench_runner_dir := env("RUSTYFARIAN_BENCH", "")
+bench := if bench_runner_dir != "" { 'uv run --project "' + bench_runner_dir + '" rustyfarian-bench' } else { "uvx --from git+https://github.com/datenkollektiv/rustyfarian-bench@v0.9.0 rustyfarian-bench" }
+
+# Remote bench settings for `bench-submit` and `bench-boards` (RUSTYFARIAN_BENCH_URL, _TOKEN, _CA_B64):
+# SOPS-encrypted dotenv, git-ignored like .sops.yaml because this repository is public; exported
+# variables win (scripts/bench-remote-env.sh).
+secrets_env := justfile_directory() / "shared-secrets/secrets.env"
+
 # Build RAM disk (macOS, optional): when `just ramdisk attach` has mounted
 # /Volumes/RustBuilds, cargo's target-dir is redirected there via CARGO_TARGET_DIR
 # to spare the SSD and speed up esp-idf-sys rebuilds. Falls back to ./target when the
@@ -302,6 +313,53 @@ save-image example image:
 ddi-bundle example version:
     scripts/ddi-bundle.sh "{{ example }}" "{{ version }}"
 
+# ── Bench (rustyfarian-bench) ────────────────────────────────────────────────
+#
+# Boards and checks live in bench/ (bench/README.md, ADR-009). The runner calls `build`,
+# `flash` and `save-image` through bench/bench.toml.
+
+# guided hardware check: `just bench c6`, `just bench c3-mini1 boot --unattended`
+[group("bench")]
+bench target *args:
+    {{ bench }} --repo . run "{{ target }}" {{ args }}
+
+# list the bench scenarios; loads every check strictly, touches no board
+[group("bench")]
+bench-list:
+    {{ bench }} --repo . list
+
+# probe the connected boards (chip and MAC per port); resets them
+[group("bench")]
+bench-detect:
+    {{ bench }} detect
+
+# URL, token and CA come from the environment or shared-secrets/secrets.env (see bench/README.md);
+# the remote run is unattended, so its verdict is never a full pass
+[doc("run a check on the remote bench host: `just bench-submit c3-mini1 idf_c3_rgb_clock`")]
+[group("bench")]
+bench-submit board example *args:
+    scripts/bench-remote-env.sh "{{ secrets_env }}" {{ bench }} --repo . submit "{{ board }}" "{{ example }}" --wait {{ args }}
+
+# `--probe` reads every board's chip and MAC, which resets the boards
+[doc("list the boards attached to the remote bench host")]
+[group("bench")]
+bench-boards *args:
+    scripts/bench-remote-env.sh "{{ secrets_env }}" {{ bench }} boards {{ args }}
+
+# edit the SOPS-encrypted remote bench settings (needs sops, an age key and a .sops.yaml rule)
+[group("bench")]
+secrets-edit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "$(dirname "{{ secrets_env }}")"
+    rc=0
+    sops "{{ secrets_env }}" || rc=$?
+    # 200 is sops' "file has not been modified", not an error
+    if [ "$rc" -eq 200 ]; then
+        exit 0
+    fi
+    exit "$rc"
+
 # ── Remote bench ─────────────────────────────────────────────────────────────
 
 # Runs before the build: a missing checkout fails fast, and DRY_RUN=1 is refused because
@@ -441,6 +499,11 @@ doc-open:
 deny:
     cargo deny check
 
+# check requirements and pins against the declared wave (needs a rustyfarian-ci checkout in RUSTYFARIAN_CI)
+[group("quality")]
+wave *args:
+    RUSTYFARIAN_CI="${RUSTYFARIAN_CI:?set RUSTYFARIAN_CI to a rustyfarian-ci checkout}" rustyfarian-cli wave check {{ args }}
+
 # check dependencies for known security vulnerabilities (requires cargo-audit)
 [group("maintenance")]
 audit:
@@ -537,6 +600,10 @@ ci-test: partition-check partition-check-tests flash-image-tests save-image-test
 # CI job: cargo-deny licenses, advisories, bans and sources
 [group("ci")]
 ci-deny: deny
+
+# CI job: check requirements and pins against the declared wave
+[group("ci")]
+ci-wave: wave
 
 # CI job: cargo-audit advisories
 [group("ci")]

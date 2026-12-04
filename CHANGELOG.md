@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-04
+
+Wave: `2026-12`
+
 ### Added
 
 - Opt-in soft hands: `CLOCK_HANDS=soft` in `.env` spreads each hand over its two adjacent LEDs; sharp stays the default (`clock-pure` `RenderMode`, `render_time_mode`, `parse_hands`).
@@ -20,12 +24,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - just: `build-lab`, `flash-lab` and `ddi-bundle` (writes `tmp/ddi-bundle/<example>-v<version>.bin` with `.sha256`, `.version` and `.chip` sidecars).
 - just: `save-image example image` writes the merged whole-flash image (IDF bootloader at 0x0, partition table, app) without touching a board, and refuses a path git would track.
 - just: `bench-flash part example` saves the image to `tmp/bench/` and flashes it onto a rustyfarian-bench part through the bench checkout's `pi-flash`, without SSH.
+- just: `bench`, `bench-list`, `bench-detect`, `bench-submit`, `bench-boards` and `secrets-edit` run the `boot` checks in `bench/` through rustyfarian-bench v0.9.0, on an attached board or the remote bench host (ADR-009).
+- bench: the unattended `boot` check passed on the remote bench for `idf_c6_rgb_clock` (ESP32-C6) and `idf_c3_rgb_clock` (ESP32-C3 SuperMini) on 2026-12-04; unattended, so not a full pass.
 - `scripts/chip-env.sh` sets `FLASH_SIZE` (`4mb` for both targets), which `save-image` needs because it cannot read the size from a chip.
 - Per-device portal PSK (ADR-008): a random 24-character WPA2 password per clock, stored in a `portal_psk` partition after `ota_1` and validated by `clock-pure`'s `portal_psk` module.
 - just: `write-portal-psk [idf|hal]` writes the PSK over USB and keeps the previous one on file until the board's read-back confirms the new record, and `write-partition-table` adds the `portal_psk` row to an existing table without touching NVS, refusing a table whose other rows differ in geometry or flags.
 - SNTP on the ESP-IDF clock: one explicit server (`NTP_SERVER`, default `ntp.clusterhat.rustbox`, a hostname or IPv4 address, validated at build time) and a build-time wall-clock floor (`SOURCE_DATE_EPOCH`, else the HEAD commit time, else 2024-01-01); the firmware logs one info line per SNTP sync (the first after link-up, then hourly) saying whether the clock reached the floor. Nothing consumes the floor yet, because this image opens no TLS session; HTTPS for DDI and mqtts will connect only past it.
 - `clock-pure` `is_wall_clock_set(now_secs, floor_secs)`.
 - just: `clock-floor-tests` (part of `verify` and `ci-test`); `ddi-bundle` sets `SOURCE_DATE_EPOCH` from the HEAD commit time when unset.
+- just: `wave` checks the requirements and pins against the declared wave (`RUSTYFARIAN_CI` names a rustyfarian-ci checkout); `ci-wave` is its CI job recipe.
 - just: `wokwi-check-tests` (part of `verify` and `ci-test`) covers `scripts/wokwi-check.sh`, which fails the `wokwi` CI job on a failed scenario, a panic marker or a reboot in the serial log.
 
 ### Changed
@@ -52,6 +59,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A board has one device id on both tiers: esp-hal derives it like ESP-IDF, from the base MAC with the last byte plus one; the esp-hal portal SSID keeps its own suffix.
 - The ESP-IDF firmware enables `rustyfarian-esp-idf-network` features `wifi`, `mqtt` and `provisioning` only; the default build carries no OTA code.
 - `rustyfarian-esp-idf-network`, `rustyfarian-esp-hal-network` and `juggler` `0.7.0` → `0.8.0` from crates.io, which carries the DDI client; no git or path dependency is left.
+- Wave `2026-12`: `rustyfarian-esp-idf-network`, `rustyfarian-esp-hal-network` and `juggler` `0.8.0` → `0.9`, the ws2812 crates and `ferriswheel` `0.9.0` → `0.10`, so the graph holds one `pennant` (`0.10`) again.
+- Wave `2026-12` stack: `esp-idf-hal` `0.47` → `0.48`, `esp-idf-svc` `0.53` → `0.54` (`esp-idf-sys` `0.39`), `embuild` `0.33.7`, `esp-hal` `=1.2.3` and `embassy-net` `=0.9.1`.
+- `.cargo/config.toml` sets `--cfg espidf_picolibc` on both ESP-IDF targets, which `esp-idf-sys` `0.39` needs on ESP-IDF v6.
+- The root `Cargo.toml` declares the wave in `[workspace.metadata.rustyfarian]`, and `Cargo.lock` is now committed so the wave check can read it.
 - just: `clippy` takes a chip target like `check` (e.g. `just clippy idf_c3_rgb_clock`); `verify-fw` still lints the C6.
 - The SoftAP portal is WPA2-PSK on both tiers instead of an open AP (ADR-008).
   - A device without a `portal_psk` record opens no AP: it logs one ERROR line, shows the red pulse on the ring, and skips the BOOT re-entry prompt.
@@ -243,6 +254,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Custom `partitions.csv` and `sdkconfig.defaults` tuned for the ESP32-C6-DevKitC-1.
 - `.cargo/config.toml.dist` template with local path patch stubs for cross-repo development against `rustyfarian-ws2812` and `rustyfarian-network`.
 
-[Unreleased]: https://github.com/datenkollektiv/rustyfarian-rgb-clock/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/datenkollektiv/rustyfarian-rgb-clock/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/datenkollektiv/rustyfarian-rgb-clock/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/datenkollektiv/rustyfarian-rgb-clock/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/datenkollektiv/rustyfarian-rgb-clock/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/datenkollektiv/rustyfarian-rgb-clock/releases/tag/v0.1.0

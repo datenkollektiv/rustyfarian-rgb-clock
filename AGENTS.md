@@ -6,7 +6,7 @@
 
 ESP32-C6 and ESP32-C3 (RISC-V) firmware that displays time using 12 WS2812 NeoPixel LEDs arranged as a clock face.
 Time is received via MQTT; the real goal is validating a three-tier embedded testing pyramid (host tests → Wokwi simulation → hardware-in-the-loop) for future Rustyfarian projects.
-Current stable release: v0.3.0.
+Current stable release: v0.4.0.
 
 ## Architecture
 
@@ -62,6 +62,16 @@ Remote bench (no local board; touches shared hardware, so leave `bench-flash` to
 ```sh
 just save-image idf_c3_rgb_clock tmp/bench/idf_c3_rgb_clock.bin   # merged whole-flash image, no board
 just bench-flash bench-esp32c3-mini1 idf_c3_rgb_clock              # save, then flash a bench part via ../rustyfarian-bench pi-flash
+```
+
+Bench checks (rustyfarian-bench, ADR-009; boards, board state and checks in `bench/README.md`).
+`bench-list` loads every check strictly and touches no board.
+`bench <board>` runs the guided checks on an attached board (`--unattended` / `--attended`), and `bench-submit` runs the unattended steps on the remote bench host; both flash and reset hardware, so leave them to the user:
+
+```sh
+just bench-list
+just bench c6
+just bench-submit c3-mini1 idf_c3_rgb_clock
 ```
 
 Bare-metal esp-hal clock (ESP32-C3 only, no OTA). These recipes use the `esp` toolchain (`cargo +esp`, installed with `espup`) and default to the `c3` chip argument:
