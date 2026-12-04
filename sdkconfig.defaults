@@ -27,15 +27,27 @@ CONFIG_BOOTLOADER_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_MAXIMUM_LEVEL_INFO=y
 
-# Size trims: ESP-IDF v6.1 grew the C6 image to 99% of its OTA slot. The clock uses
-# plain mqtt:// and http:// only (the network crate's OTA downloader rejects https://),
-# so drop TLS transports, the CA bundle, the TLS server and 802.1X/OWE Wi-Fi.
-# esp-idf-svc and esp_http_client still link the TLS client, so it stays.
+# TLS: the `ddi-lab` image talks to the fleet's DDI server over https and to the fleet's
+# broker over mqtts only, with the fleet root R1 as its one trust anchor (ADR-010,
+# ADR-011). That needs the https client, the esp-mqtt TLS transport and certificate
+# validity dates (without HAVE_TIME_DATE mbedTLS ignores them and both clients refuse
+# TLS). The offer is TLS 1.2 with ECDHE-ECDSA on P-256, which is all an R1 leaf needs:
+# no TLS 1.3, no RSA key exchange, no renegotiation, no session tickets.
+# The default image has the same options but no trust anchor: it stays on plain mqtt://.
+CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_RSA=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDHE_RSA=n
+CONFIG_MBEDTLS_SSL_RENEGOTIATION=n
+CONFIG_MBEDTLS_CLIENT_SSL_SESSION_TICKETS=n
+CONFIG_MBEDTLS_SERVER_SSL_SESSION_TICKETS=n
+CONFIG_MQTT_TRANSPORT_SSL=y
+
+# Size trims: ESP-IDF v6.1 grew the C6 image to 99% of its OTA slot, so drop the CA
+# bundle (R1 is the only anchor), the TLS server, MQTT over WebSocket and 802.1X/OWE Wi-Fi.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=n
 CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
 CONFIG_ESP_TLS_USE_DS_PERIPHERAL=n
-CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=n
-CONFIG_MQTT_TRANSPORT_SSL=n
 CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
 CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
 CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n

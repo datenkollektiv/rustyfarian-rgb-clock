@@ -32,6 +32,17 @@ esp32c3 = [
     "esp-storage/esp32c3",
     "esp-radio/esp32c3",
 ]
+# The fleet image: mqtts to the compiled-in broker (R1 anchor) with an SNTP wall clock.
+# Needs FLEET_MQTT_HOST and NTP_SERVER at build time and clang for Mbed TLS (`just *-hal-fleet`).
+fleet = [
+    "rustyfarian-esp-hal-network/mqtt-tls",
+    "dep:sntpc",
+    "dep:sntpc-net-embassy",
+    "dep:smoltcp",
+    "dep:critical-section",
+    # Peak heap usage, so the log holds the low point of a TLS handshake.
+    "esp-alloc/internal-heap-stats",
+]
 
 [dependencies]
 # Wave 2026-12 stack, exact pins as in rustyfarian-ci `conventions/waves/2026-12.toml`.
@@ -67,6 +78,12 @@ esp-storage = { version = "=0.10.0", default-features = false, features = ["crit
 esp-radio = { version = "=1.0.0-beta.1", default-features = false }
 embassy-net = { version = "=0.9.1", default-features = false }
 embassy-sync = { version = "=0.8.0", default-features = false }
+# Fleet only: the exact pins of upstream's SNTP example (`dns-max-result-count-4` matches
+# its four-address lookup).
+sntpc = { version = "=0.11.0", default-features = false, features = ["log"], optional = true }
+sntpc-net-embassy = { version = "=0.11.0", default-features = false, features = ["log"], optional = true }
+smoltcp = { version = "=0.13.1", default-features = false, features = ["dns-max-result-count-4"], optional = true }
+critical-section = { version = "1", optional = true }
 
 [build-dependencies]
 clock-pure = { path = "../clock-pure" }

@@ -56,3 +56,11 @@ ESP_IDF_TOOLS_INSTALL_DIR = "workspace"
 # which breaks sdkconfig.defaults discovery when target-dir points outside the
 # workspace (e.g. the RAM disk). Setting this explicitly keeps it found.
 ESP_IDF_SDKCONFIG_DEFAULTS = { value = "sdkconfig.defaults", relative = true }
+# Same root cause, for everything else esp-idf-sys reads from the workspace: it runs
+# `cargo metadata` in that guessed project root to find `extra_components`. With the
+# target-dir on the RAM disk the guess has no Cargo.toml, the failure is only a build
+# warning, and the managed `espressif/mqtt` component (declared by
+# rustyfarian-esp-idf-network) is silently dropped, so the build has no MQTT client.
+# An empty relative value is this workspace's root. esp-idf-sys does not track this
+# variable: run `just clean-idf` after changing it.
+CARGO_WORKSPACE_DIR = { value = "", relative = true }

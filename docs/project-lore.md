@@ -39,6 +39,11 @@ At network `a53c434` the event loop calls `on_message` if one is set and only ot
 An async app that awaits `receive()` next to a leftover `on_message` (here: the OTA command callback) never sees a tick.
 Fix: drop `on_message` and route every topic from one receive loop (ADR-006 decision 7).
 
+**lwIP SNTP started before the link has an address sets the clock only about 30 s after its start, or 75 s when the Wi-Fi join takes longer than 30 s.**
+The first request fails at once because no DNS server is set yet, and `sntp_retry` then backs off from 15 s, doubling up to 150 s (`SNTP_RETRY_TIMEOUT`, with `CONFIG_LWIP_SNTP_MAX_SERVERS=1`); derived from the ESP-IDF v6.1 sources on 2026-12-04, not yet measured on a board.
+Fix: `esp_idf_svc::sys::sntp_restart()` at link-up sends a fresh request within the 0 to 5 s startup delay; it hands the work to the TCP/IP task, so it is safe from any thread (`restart_sntp_at_link_up` in `src/ota/mod.rs`).
+The wall clock survives `esp_restart` and an OTA reboot, and returns to 1970 only on a power-on reset.
+
 ---
 
 ## Toolchain & Dependencies
@@ -129,9 +134,11 @@ The amd64 emulation lacks a syscall that this tar uses, and the error appears on
 Fix: install `python3` in the container and extract with `tarfile.open(...).extractall(filter='fully_trusted')`.
 Bind mounts of repo paths fail with `mounts denied`, so pipe the probe script in with `docker run -i ... sh -s < script.sh`.
 
-**With the macOS RAM disk mounted, the ESP-IDF v6.1 build lacks the `espressif/mqtt` extra component, so `just verify-fw` fails in `rustyfarian-esp-idf-network` (`esp_mqtt_client_stop` not found, no `esp_idf_svc::mqtt`).**
-The same commit builds in `./target`, where `out/build/espressif__mqtt` exists; the root crate's `[[package.metadata.esp-idf-sys.extra_components]]` apparently goes unread when target-dir lies outside the workspace (observed 2026-11-13, mechanism unconfirmed).
-Workaround: `just --set ramdisk /nonexistent verify-fw` builds in `./target` with `workspace` tools.
+**A target directory outside the workspace (the macOS RAM disk) silently drops every `extra_components` declaration, so the ESP-IDF v6.1 build lacks `espressif/mqtt` and fails in `rustyfarian-esp-idf-network` (`esp_mqtt_client_stop` not found, no `esp_idf_svc::mqtt`).**
+`esp-idf-sys` guesses the workspace as the parent of the target directory and runs `cargo metadata` there to read `[[package.metadata.esp-idf-sys.extra_components]]`.
+On the RAM disk that directory has no `Cargo.toml`; the failure is downgraded to a build warning (`cargo metadata exited with an error: could not find Cargo.toml in /Volumes/RustBuilds/targets/idf`), visible only in `build/esp-idf-sys-*/output`.
+Fixed 2026-12-04 with `CARGO_WORKSPACE_DIR = { value = "", relative = true }` in `.cargo/config.toml` `[env]`; the missing `sdkconfig.defaults` on the RAM disk had the same cause.
+`esp-idf-sys` does not track `CARGO_WORKSPACE_DIR`, so a change takes effect only after `just clean-idf`; a partial rebuild also leaves a stale `esp-idf-svc` without its `mqtt` module.
 
 **Every `just` call, even `just ci-wokwi prepare`, runs `rustc` first, so a CI job without a Rust setup step makes rustup install the pinned nightly from `rust-toolchain.toml`.**
 `just` evaluates backtick variables at load time, and `host_target` shells out to `scripts/host-target.sh` (`rustc -vV`) whatever recipe runs.
@@ -160,6 +167,10 @@ Fix: use a named subtype espflash parses, such as `undefined` (0x06), and look t
 **The repo's `.sops.yaml` encrypts only YAML keys matching `^(.*_)?(key|pass|password|token|secret)$`, so a secret under any other key name is stored in plain text without a warning.**
 A key such as `ap_password_previous` or `psk` would land unencrypted in `shared-secrets/`, which is safe only because the directory is git-ignored.
 Fix: name every secret key to match the regex (`ap_password`, `pending_password`), and keep non-secret fields such as `device_id` deliberately outside it.
+
+**An `esp_idf_*` cfg used in the firmware crate needs its own `cargo:rustc-check-cfg` line in `build.rs`, or `clippy -D warnings` fails with `unexpected cfg condition name`.**
+`embuild::espidf::sysenv::output()` passes the cfg values of the options that are set, but declares none to rustc, so `cargo check` only warns and the lint gate fails later.
+A cfg guard on an unset option also proves nothing by compiling: invert it once and confirm the `compile_error!` fires (done for `esp_idf_mbedtls_have_time_date` on 2026-12-04).
 
 ---
 

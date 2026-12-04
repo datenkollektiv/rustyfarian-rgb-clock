@@ -21,7 +21,7 @@ Three layers with a strict hardware boundary:
 - **`src/main.rs`** — Entry point.
   - GPIO18 (C6) / GPIO4 (C3) = 12-LED NeoPixel ring.
   - GPIO8 = onboard status LED.
-  - Flow: Wi-Fi init → MQTT connect (`MqttBuilder::subscribe`) → `clock-app` thread; in `ddi-lab` the DDI runtime starts at link-up or the failure deadline, then the health policy runs on the main thread.
+  - Flow: Wi-Fi init → MQTT connect (`MqttBuilder::subscribe`) → `clock-app` thread; in `ddi-lab` the DDI runtime (https only, fleet root R1) starts once the link is up and the wall clock has reached the build-time floor, then the health policy runs on the main thread.
   - Default build: the main thread parks after setup; the clock app and MQTT event loop run on background threads.
   - `ddi-lab` build: the clock app, MQTT event loop and DDI worker run on background threads, and the main thread runs the health policy.
 
@@ -34,7 +34,7 @@ External crates (from crates.io, path-patched locally via `[patch.crates-io]` in
 First-time setup:
 
 ```sh
-cp .env.example .env   # optional portal prefill: WIFI_SSID, MQTT_HOST, MQTT_PORT, MQTT_USER; DDI_BASE_URL is required by ddi-lab builds
+cp .env.example .env   # optional portal prefill: WIFI_SSID, MQTT_HOST, MQTT_PORT, MQTT_USER; DDI_BASE_URL is required by ddi-lab builds; FLEET_MQTT_HOST and NTP_SERVER by ddi-lab and esp-hal fleet builds
 ```
 
 All operations go through `just` — run `just --list` to see all recipes:
@@ -87,9 +87,20 @@ just clean-hal       # remove the hal target directory
 ```
 
 The hal crate is `crates/rustyfarian-esp-hal-rgb-clock`; it is not a workspace default member, so bare `cargo` and the IDF recipes stay on the ESP-IDF target.
+The opt-in `fleet` feature builds the esp-hal fleet image (mqtts to the broker compiled in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`, SNTP from `NTP_SERVER`, the nudge topic logged; [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md)).
+Its recipes are these; they need CMake and a clang with the riscv32 back end, which `scripts/esp-clang.sh path` and `scripts/esp-clang.sh cmake` locate and check.
+The check recipes fall back to the placeholders `mqtt.invalid` and `ntp.invalid` when `FLEET_MQTT_HOST` or `NTP_SERVER` is unset.
+
+```sh
+just check-hal-fleet c3
+just clippy-hal-fleet c3
+just verify-hal-fleet c3
+just build-hal-fleet c3
+just flash-hal-fleet c3
+```
 It provisions Wi-Fi at runtime through SoftAP and reads only the non-secret `.env` prefill values at build time.
 
-Wi-Fi and MQTT settings are entered at runtime on the SoftAP provisioning portal; `build.rs` bakes in only the optional, non-secret `.env` prefill values, plus `DDI_BASE_URL` for `ddi-lab` builds.
+Wi-Fi and MQTT settings are entered at runtime on the SoftAP provisioning portal; `build.rs` bakes in only the optional, non-secret `.env` prefill values, plus `NTP_SERVER`, and `DDI_BASE_URL` and the mqtts broker (`FLEET_MQTT_HOST`, `FLEET_MQTT_PORT`) for `ddi-lab` builds, which ignore the broker entered on the portal (ADR-011).
 
 MQTT time format (topic `tick`):
 

@@ -5,31 +5,44 @@
 //! Everything else lives upstream in `rustyfarian_esp_idf_network::ota::ddi`: the
 //! polling worker, the download thread, the persisted attempt and rollback records,
 //! boot reconciliation, the health policy around our predicate, and the feedback
-//! the server receives over HTTP. Nothing is published over MQTT. The only MQTT
-//! part is the nudge topic, which asks the worker for an early poll; the hook only
+//! the server receives over HTTPS. Nothing is published over MQTT.
+//!
+//! The image talks to the DDI server over `https://` only (ADR-010). The fleet root R1
+//! ([`FLEET_ROOT_R1_PEM`]) is the one certificate it trusts; upstream attaches no CA
+//! bundle, keeps the host name check on and never falls back to `http://`, and with the
+//! `ota-ddi-insecure-http` feature off it refuses an `http://` base URL. The image's MQTT
+//! session is `mqtts://` with the same anchor, to the broker compiled in
+//! ([`Lab::broker`], ADR-011). Upstream's own clock gates only know a fixed 2024 floor,
+//! so [`Lab::await_clock`] holds both TLS clients back until the wall clock has reached
+//! the build-time floor: `main` builds the MQTT session only after it. The only MQTT
+//! part of DDI is the nudge topic, which asks the worker for an early poll; the hook only
 //! compares the topic and sets a flag, and runs on the app task, never inside an
 //! MQTT callback (ADR 005).
 //!
 //! Hook order, as the upstream module docs require: [`open_records`] early in
-//! `main`, [`Lab::prepare`] before Wi-Fi, then [`Lab::run`] once the clock app is
-//! spawned. On the portal path, [`roll_back_if_pending_before_portal`] runs first, so a
+//! `main`, [`Lab::prepare`] before Wi-Fi, [`Lab::await_clock`] before the MQTT session,
+//! then [`Lab::run`] once the clock app is spawned. On the portal path, [`roll_back_if_pending_before_portal`] runs first, so a
 //! pending image never waits in the portal. The token is a secret: it is never logged, only "missing" or "invalid".
 
 pub mod policy;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use clock_app::Hooks;
-use clock_pure::encode_tick_ms;
+use clock_pure::{
+    ddi_start_gate, encode_tick_ms, is_wall_clock_set, parse_fleet_broker, DdiStartGate,
+    FleetBroker,
+};
 use esp_idf_svc::ota::EspOta;
 use rustyfarian_esp_idf_network::mqtt::MqttHandle;
 #[cfg(feature = "unhealthy")]
 use rustyfarian_esp_idf_network::ota::ddi::DeadlineAction;
 use rustyfarian_esp_idf_network::ota::ddi::{
     DdiHandle, DdiNudge, DdiRuntime, DdiSettings, DdiToken, DdiTransportConfig, RestartFn,
+    TrustAnchor,
 };
 #[cfg(feature = "unhealthy")]
 use rustyfarian_esp_idf_network::ota::RollbackReason;
@@ -43,9 +56,29 @@ use self::policy::HealthSignals;
 
 pub use rustyfarian_esp_idf_network::ota::ddi::{open_records, Records};
 
+// Upstream refuses `https://` and `mqtts://` at boot without certificate validity dates,
+// without the esp-mqtt TLS transport, or with the test-only switch that skips the server
+// certificate check; fail the build instead, so no such image exists.
+#[cfg(any(
+    not(esp_idf_mbedtls_have_time_date),
+    not(esp_idf_mqtt_transport_ssl),
+    esp_idf_esp_tls_skip_server_cert_verify
+))]
+compile_error!(
+    "the ddi-lab image needs CONFIG_MBEDTLS_HAVE_TIME_DATE=y, CONFIG_MQTT_TRANSPORT_SSL=y and no CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY (sdkconfig.defaults): without the first mbedTLS ignores certificate validity dates, without the second esp-mqtt cannot talk TLS"
+);
+
 /// The DDI server base URL with the tenant path, baked in by `build.rs`, which
-/// refuses a lab build without it.
+/// refuses a lab build without it or with a scheme other than `https://`.
 const DDI_BASE_URL: &str = env!("DDI_BASE_URL");
+/// The broker the image dials over mqtts, from `build.rs` (`FLEET_MQTT_HOST`, required
+/// for a lab build). The broker stored by the portal is ignored (ADR-011).
+const FLEET_MQTT_HOST: &str = env!("FLEET_MQTT_HOST");
+/// The broker's TLS port, from `build.rs` (`FLEET_MQTT_PORT`, default 8883).
+const FLEET_MQTT_PORT: &str = env!("FLEET_MQTT_PORT");
+/// The fleet root R1, the image's one trust anchor (ADR-010), with the trailing NUL the
+/// TLS stack needs. `just trust-anchor-check` pins the file to R1's fingerprint.
+const FLEET_ROOT_R1_PEM: &str = concat!(include_str!("../../certs/fleet-root-r1.crt"), "\0");
 /// `Cargo.toml` package version, only to flag an override in the log.
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -61,6 +94,13 @@ const UNHEALTHY_FAILURE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Granularity of the wait for the link in [`Lab::run`].
 const LINK_WAIT_STEP: Duration = Duration::from_millis(500);
+/// How long after link-up an unset wall clock is worth one WARN: SNTP answers within its
+/// 5 s startup delay when the server is reachable.
+const CLOCK_UNSET_WARN_AFTER: Duration = Duration::from_secs(10);
+/// How long the DDI runtime start waits for the MQTT session's first connect, so the two
+/// TLS handshakes do not run at the same time. A handshake takes about 2 s. The wait
+/// also ends at the health failure deadline when it began before it.
+const MQTT_FIRST_CONNECT_WAIT: Duration = Duration::from_secs(15);
 
 /// Pause before the restart in [`restart_after_failed_start`]: long enough to read the
 /// refusal on serial, and it keeps a broken image from spinning.
@@ -81,26 +121,18 @@ pub fn restart_after_failed_start(error: &anyhow::Error) -> ! {
     esp_idf_svc::hal::reset::restart()
 }
 
-/// Rolls a pending image back instead of letting it open the portal.
+/// Rolls the running image back when it is pending verification; `why` goes into the
+/// ERROR line. Returns only when it is not pending (`Ok`) or its slot state cannot be
+/// read (`Err`).
 ///
-/// The portal waits without a deadline and the health policy runs only on the clock
-/// path, so a pending image in the portal would stay unverified until someone resets
-/// the board. The image marks its slot invalid and reboots, which every bootloader
-/// honours, even one built without rollback support (see lore "OTA & Firmware
-/// Update"); only when that fails, e.g. with no valid previous slot, does it fall back
-/// to [`restart_after_failed_start`]. An image flashed over serial is not pending and
-/// reaches the portal. An unreadable slot state counts as not pending, so a read
-/// error never locks a fresh board out of provisioning.
-///
-/// Returns whether the slot state was read: `false` means the image may still be
-/// pending, so a caller must not take an irreversible step such as erasing the
-/// stored record.
-pub fn roll_back_if_pending_before_portal() -> bool {
+/// The image marks its slot invalid and reboots, which every bootloader honours, even
+/// one built without rollback support (see lore "OTA & Firmware Update"); only when
+/// that fails, e.g. with no valid previous slot, does it fall back to
+/// [`restart_after_failed_start`].
+fn roll_back_if_pending(why: &str) -> Result<(), impl std::fmt::Debug> {
     match read_hardware_facts(BusyRetry::default()) {
         Ok(facts) if facts.running_state == SlotState::PendingVerify => {
-            log::error!(
-                "The running image is pending verification and needs the portal, which has no deadline; rolling back"
-            );
+            log::error!("The running image is pending verification and {why}; rolling back");
             // Returns only when the rollback failed.
             let error = match EspOta::new() {
                 Ok(mut ota) => anyhow::Error::from(ota.mark_running_slot_invalid_and_reboot()),
@@ -108,11 +140,52 @@ pub fn roll_back_if_pending_before_portal() -> bool {
             };
             restart_after_failed_start(&error.context("rollback of the pending image failed"));
         }
-        Ok(_) => true,
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Rolls a pending image back instead of letting it open the portal.
+///
+/// The portal waits without a deadline and the health policy runs only on the clock
+/// path, so a pending image in the portal would stay unverified until someone resets
+/// the board ([`roll_back_if_pending`]). An image flashed over serial is not pending and
+/// reaches the portal. An unreadable slot state counts as not pending, so a read
+/// error never locks a fresh board out of provisioning.
+///
+/// Returns whether the slot state was read: `false` means the image may still be
+/// pending, so a caller must not take an irreversible step such as erasing the
+/// stored record.
+pub fn roll_back_if_pending_before_portal() -> bool {
+    match roll_back_if_pending("needs the portal, which has no deadline") {
+        Ok(()) => true,
         Err(e) => {
             log::warn!("Cannot read the running slot state ({e:?}); opening the portal");
             false
         }
+    }
+}
+
+/// Whether the wall clock has reached the build-time floor, so TLS may judge certificate
+/// dates against it.
+fn wall_clock_set() -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    is_wall_clock_set(now, crate::clock_floor_secs())
+}
+
+/// Restarts SNTP when the link gets an address.
+///
+/// The app starts SNTP before Wi-Fi is up. lwIP's first request then fails at once (no
+/// DNS server yet) and the next ones follow only about 30 s and 75 s later, so a slow
+/// join would spend most of the health deadline waiting for the clock. A restart sends a
+/// fresh request within the 5 s startup delay. Safe from any thread: `sntp_restart`
+/// hands the work to the TCP/IP task.
+fn restart_sntp_at_link_up() {
+    // SAFETY: no preconditions; returns `false` when SNTP is not running.
+    if !unsafe { esp_idf_svc::sys::sntp_restart() } {
+        log::warn!("SNTP is not running at link-up; the wall clock stays unset");
     }
 }
 
@@ -182,6 +255,12 @@ pub struct Lab {
     /// Link readiness (associated with an IP) for the health predicate and the
     /// start of the runtime; the manager itself moves to the app thread.
     wifi_ready: Arc<AtomicBool>,
+    /// The fleet root R1, for the DDI transport and the MQTT session alike.
+    trust_anchor: TrustAnchor,
+    /// The compiled-in broker of the MQTT session.
+    broker: FleetBroker<'static>,
+    /// Whether the first link-up has been logged, by either wait.
+    link_logged: bool,
 }
 
 impl Lab {
@@ -215,8 +294,19 @@ impl Lab {
                 DeadlineAction::NoteAndRestart(RollbackReason::Unhealthy);
         }
         let failure_deadline = settings.timings.health.failure_deadline;
-        let transport = DdiTransportConfig::new(DDI_BASE_URL, device_name, token);
-        let restart: RestartFn = Arc::new(|| esp_idf_svc::hal::reset::restart());
+        let trust_anchor = TrustAnchor::from_pem(FLEET_ROOT_R1_PEM.as_bytes())
+            .map_err(|e| anyhow::anyhow!("fleet root R1 refused as the trust anchor: {e}"))?;
+        // `build.rs` refused a bad value with the same parser, so this cannot fail.
+        let broker = parse_fleet_broker(Some(FLEET_MQTT_HOST), Some(FLEET_MQTT_PORT))
+            .map_err(|e| anyhow::anyhow!("compiled-in broker refused: {e}"))?;
+        log::info!("Fleet broker mqtts://{}:{}", broker.host, broker.port);
+        let transport = DdiTransportConfig::new(DDI_BASE_URL, device_name, token)
+            .with_trust_anchor(trust_anchor);
+        let restart: RestartFn = Arc::new(|| {
+            // The restart after a download: the heap minimum now covers the TLS download.
+            crate::log_heap("before the OTA restart");
+            esp_idf_svc::hal::reset::restart()
+        });
         let runtime = DdiRuntime::new(settings, transport, restart)
             .map_err(|e| anyhow::anyhow!("DDI runtime refused: {e}"))?;
         let LabBoot { records, booted_at } = early;
@@ -227,7 +317,20 @@ impl Lab {
             failure_deadline,
             health: Arc::new(HealthSignals::default()),
             wifi_ready: Arc::new(AtomicBool::new(false)),
+            trust_anchor,
+            broker,
+            link_logged: false,
         })
+    }
+
+    /// The fleet root R1 as the MQTT session's trust anchor, the same one DDI uses.
+    pub fn trust_anchor(&self) -> TrustAnchor {
+        self.trust_anchor
+    }
+
+    /// The broker the MQTT session dials, instead of the one the portal stored.
+    pub fn broker(&self) -> FleetBroker<'static> {
+        self.broker
     }
 
     /// Follows the link's ready state for the health predicate and the runtime start.
@@ -254,39 +357,160 @@ impl Lab {
         }
     }
 
-    /// Starts the runtime once the link is up, then runs the health policy on the
-    /// calling (main) thread until it settles. Keep the returned handle alive: dropping
-    /// it is not part of the runtime's contract.
+    /// Logs the first link-up of this boot once, whichever wait sees it.
+    fn note_link(&mut self, link_up: bool) {
+        if link_up && !self.link_logged {
+            self.link_logged = true;
+            log::info!(
+                "Link up {} s after boot",
+                self.booted_at.elapsed().as_secs()
+            );
+        }
+    }
+
+    /// Blocks until the wall clock has reached the build-time floor. Call it before the
+    /// MQTT session is built: neither TLS client may exist below the floor, because TLS
+    /// would judge certificate dates against a clock that is not a date, and upstream's
+    /// own gates only know a fixed 2024 floor.
     ///
-    /// A poll before the link is up fails and backs off by the poll interval, so the
-    /// start waits for the link, or for the health failure deadline, whichever comes
-    /// first; at the deadline the policy must still run to roll a pending image back.
+    /// The wait is decided by [`ddi_start_gate`]. SNTP restarts at every link-up while
+    /// the clock is unset. With the clock still unset at the health failure deadline a
+    /// pending image rolls back here, with no TLS connection made, and a valid image
+    /// keeps waiting without a bound: it shows no time until the clock is set, since the
+    /// tick needs the session. An unset clock is named by one WARN 10 s after link-up and
+    /// one at the deadline.
+    pub fn await_clock(&mut self) {
+        let deadline = self.failure_deadline;
+        let mut link_was_up = false;
+        let mut link_up_since = None;
+        let mut unset_warned = false;
+        let mut slot_settled = false;
+        let mut slot_warned = false;
+        loop {
+            let link_up = self.wifi_ready.load(Ordering::Relaxed);
+            let clock_set = wall_clock_set();
+            self.note_link(link_up);
+            // Every link-up while the clock is unset, so a link that dropped before SNTP
+            // answered does not wait out lwIP's backoff either.
+            if link_up && !link_was_up {
+                link_up_since = Some(Instant::now());
+                if !clock_set {
+                    restart_sntp_at_link_up();
+                }
+            }
+            link_was_up = link_up;
+            // The link plays no part here: the session and the runtime wait for it themselves.
+            match ddi_start_gate(true, clock_set, self.booted_at.elapsed() >= deadline) {
+                DdiStartGate::Start => break,
+                DdiStartGate::Wait => {}
+                DdiStartGate::ClockUnsetAtDeadline if slot_settled => {}
+                // Returns only for an image that is not pending, or whose slot state is
+                // unreadable; an unreadable state is read again on every step, so a
+                // pending image is not left unverified by one failed read.
+                DdiStartGate::ClockUnsetAtDeadline => match roll_back_if_pending(
+                    "the wall clock is still unset at the health failure deadline",
+                ) {
+                    Ok(()) => {
+                        slot_settled = true;
+                        log::warn!(
+                            "Wall clock still below the build-time floor at the health failure deadline ({} s); MQTT and the DDI runtime start once it is set",
+                            deadline.as_secs()
+                        );
+                    }
+                    Err(e) if !slot_warned => {
+                        slot_warned = true;
+                        log::warn!(
+                            "Wall clock still below the build-time floor at the health failure deadline ({} s) and the running slot state is unreadable ({e:?}); retrying",
+                            deadline.as_secs()
+                        );
+                    }
+                    Err(_) => {}
+                },
+            }
+            if !unset_warned
+                && link_up
+                && link_up_since.is_some_and(|since| since.elapsed() >= CLOCK_UNSET_WARN_AFTER)
+            {
+                unset_warned = true;
+                log::warn!(
+                    "Wall clock still below the build-time floor {} s after link-up; no mqtts or https connection starts until it is set",
+                    CLOCK_UNSET_WARN_AFTER.as_secs()
+                );
+            }
+            std::thread::sleep(LINK_WAIT_STEP);
+        }
+        log::info!(
+            "Wall clock at or above the build-time floor {} s after boot",
+            self.booted_at.elapsed().as_secs()
+        );
+    }
+
+    /// Starts the runtime, then runs the health policy on the calling (main) thread until
+    /// it settles. Keep the returned handle alive: dropping it is not part of the
+    /// runtime's contract.
+    ///
+    /// The wall clock is set by now ([`Lab::await_clock`]). The start waits for the link
+    /// (a poll before it fails and backs off by the poll interval) or for the health
+    /// failure deadline, whichever comes first; at the deadline the policy must still run
+    /// to roll a pending image back. With the link up it also waits, for at most
+    /// [`MQTT_FIRST_CONNECT_WAIT`] and never across the deadline, for the MQTT session, so
+    /// the two TLS handshakes do not overlap on the heap. Later polls and reconnects are
+    /// not kept apart.
     ///
     /// # Errors
     ///
     /// The runtime cannot start (partition or thread); with no handle a pending image
     /// is not marked valid, and the caller restarts so the bootloader aborts it.
-    pub fn run(self, mqtt: &MqttHandle) -> anyhow::Result<DdiHandle> {
+    pub fn run(mut self, mqtt: &MqttHandle) -> anyhow::Result<DdiHandle> {
+        let deadline = self.failure_deadline;
+        loop {
+            let link_up = self.wifi_ready.load(Ordering::Relaxed);
+            self.note_link(link_up);
+            let deadline_passed = self.booted_at.elapsed() >= deadline;
+            if ddi_start_gate(link_up, true, deadline_passed) == DdiStartGate::Start {
+                break;
+            }
+            std::thread::sleep(LINK_WAIT_STEP);
+        }
         let Self {
             runtime,
             records,
             booted_at,
             health,
-            failure_deadline: deadline,
             wifi_ready,
+            ..
         } = self;
-        while !wifi_ready.load(Ordering::Relaxed) && booted_at.elapsed() < deadline {
-            std::thread::sleep(LINK_WAIT_STEP);
-        }
         if wifi_ready.load(Ordering::Relaxed) {
+            let waiting = Instant::now();
+            // Before the deadline the wait must not push a pending image's verdict past
+            // it; after it (a clock that came late) nothing is left to protect.
+            let before_deadline = booted_at.elapsed() < deadline;
+            while !mqtt.is_connected()
+                && waiting.elapsed() < MQTT_FIRST_CONNECT_WAIT
+                && (!before_deadline || booted_at.elapsed() < deadline)
+            {
+                std::thread::sleep(LINK_WAIT_STEP);
+            }
+            if mqtt.is_connected() {
+                log::info!(
+                    "MQTT session up {} s after boot",
+                    booted_at.elapsed().as_secs()
+                );
+            } else {
+                log::warn!(
+                    "MQTT session not up {} s after boot; starting the DDI runtime without it",
+                    booted_at.elapsed().as_secs()
+                );
+            }
             log::info!(
-                "Link up {} s after boot, starting the DDI runtime",
+                "Starting the DDI runtime {} s after boot",
                 booted_at.elapsed().as_secs()
             );
         } else {
             log::warn!(
-                "Link still down at the health failure deadline ({} s), starting the DDI runtime anyway",
-                deadline.as_secs()
+                "Link down past the health failure deadline ({} s), starting the DDI runtime anyway {} s after boot",
+                deadline.as_secs(),
+                booted_at.elapsed().as_secs()
             );
         }
         let handle = runtime.start(records)?;
@@ -301,6 +525,7 @@ impl Lab {
             "DDI health policy finished: {verdict:?}; stack marks {:?}",
             handle.stack_high_water()
         );
+        crate::log_heap("after the DDI health policy");
         Ok(handle)
     }
 }

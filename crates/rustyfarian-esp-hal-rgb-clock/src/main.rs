@@ -15,9 +15,13 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "fleet")]
+use clock_app::Hooks;
 use clock_app::{ClockAppConfig, RingPort};
 use clock_pure::portal_psk::{parse_psk_record, RECORD_LEN};
 use core::convert::Infallible;
+#[cfg(feature = "fleet")]
+use core::fmt::Write as _;
 use embassy_executor::Spawner;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Ticker, Timer};
@@ -34,6 +38,8 @@ use esp_radio::wifi::Interface;
 use esp_storage::FlashStorage;
 use juggler::provisioning::DEVICE_NAME_MAX_LEN;
 use rgb::RGB8;
+#[cfg(feature = "fleet")]
+use rustyfarian_esp_hal_network::mqtt::TrustAnchor;
 use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, MqttRunner, QoS};
 use rustyfarian_esp_hal_network::provisioning::{
     derive_device_name, gate_reentry, resolve_softap_ssid, DeviceName, PortalConfig,
@@ -46,6 +52,9 @@ use rustyfarian_esp_hal_network::wifi::{
 use rustyfarian_esp_hal_ws2812::{buffer_size, Ws2812RmtBlocking, RMT_CLK_DIV};
 use static_cell::StaticCell;
 
+#[cfg(feature = "fleet")]
+mod sntp;
+
 esp_bootloader_esp_idf::esp_app_desc!();
 
 const LED_COUNT: usize = clock_pure::LED_COUNT;
@@ -55,6 +64,23 @@ const RMT_BUFFER: usize = buffer_size(LED_COUNT);
 const TICK_TOPIC: &str = env!("TICK_TOPIC");
 /// Longest string copied into static storage for the MQTT config.
 const MQTT_STR_MAX: usize = 64;
+/// The fleet broker, compiled in; `build.rs` validated both (`parse_fleet_broker`).
+#[cfg(feature = "fleet")]
+const FLEET_MQTT_HOST: &str = env!("FLEET_MQTT_HOST");
+#[cfg(feature = "fleet")]
+const FLEET_MQTT_PORT: &str = env!("FLEET_MQTT_PORT");
+/// The fleet root R1 with the trailing NUL the TLS stack needs; `just trust-anchor-check`
+/// pins the file to R1's fingerprint.
+#[cfg(feature = "fleet")]
+const FLEET_ROOT_R1_PEM: &str = concat!(include_str!("../../../certs/fleet-root-r1.crt"), "\0");
+/// Room for `rustyfarian/ota/<device id>/nudge`.
+#[cfg(feature = "fleet")]
+const NUDGE_TOPIC_MAX: usize = 64;
+/// The clock app's hooks: the nudge logger on the fleet image, none otherwise.
+#[cfg(feature = "fleet")]
+type AppHooks = FleetHooks;
+#[cfg(not(feature = "fleet"))]
+type AppHooks = ();
 
 /// SoftAP SSID prefix; the AP MAC's last two bytes are appended as `Rustyfarian-XXXX`.
 const AP_SSID_PREFIX: &str = "Rustyfarian";
@@ -74,8 +100,16 @@ const STORE_SIZE: u32 = 0x6000;
 /// Written over USB by `just write-portal-psk hal`; the hal image only reads it.
 const PSK_OFFSET: u32 = 0x3a_0000;
 
-/// Heap for the Wi-Fi radio buffers and the provisioning session.
-const HEAP_SIZE: usize = 72 * 1024;
+/// The DRAM heap for the Wi-Fi radio buffers and the provisioning session.
+const DRAM_HEAP_SIZE: usize = 72 * 1024;
+/// Fleet image only: RAM the bootloader leaves behind, one `mqtts://` session on top of Wi-Fi
+/// (upstream ADR 028; one TLS session does not fit the 72 KiB alone).
+#[cfg(feature = "fleet")]
+const RECLAIMED_HEAP_SIZE: usize = 64 * 1024;
+#[cfg(not(feature = "fleet"))]
+const RECLAIMED_HEAP_SIZE: usize = 0;
+/// Total heap, as the log lines print it.
+const HEAP_SIZE: usize = DRAM_HEAP_SIZE + RECLAIMED_HEAP_SIZE;
 
 /// Gives the phone time to receive the "saved" page before the radio goes down.
 const COMMIT_FLUSH_MS: u64 = 1500;
@@ -232,8 +266,53 @@ async fn mqtt_task(runner: MqttRunner) -> ! {
 }
 
 /// The app's diagnostics hook: free heap on link-up and after the first tick.
+#[cfg(not(feature = "fleet"))]
 fn diagnostics(when: &str) {
     log::info!("Free heap at {}: {} bytes", when, esp_alloc::HEAP.free());
+}
+
+/// Fleet image: the same hook, plus the smallest free heap since boot.
+#[cfg(feature = "fleet")]
+fn diagnostics(when: &str) {
+    log::info!(
+        "Free heap at {}: {} bytes, minimum since boot {} bytes",
+        when,
+        esp_alloc::HEAP.free(),
+        heap_minimum_free()
+    );
+}
+
+/// The smallest free heap since boot: the heap size less esp-alloc's peak usage, which it
+/// updates on every allocation (`internal-heap-stats`), so a short TLS handshake peak counts.
+#[cfg(feature = "fleet")]
+fn heap_minimum_free() -> usize {
+    let stats = esp_alloc::HEAP.stats();
+    stats.size.saturating_sub(stats.max_usage)
+}
+
+/// How often `heap_watch_task` looks for a new MQTT session.
+#[cfg(feature = "fleet")]
+const HEAP_WATCH_POLL_MS: u64 = 250;
+
+/// Fleet image: logs the heap after every MQTT connect, so the log holds the low point of
+/// each TLS handshake, not only the first one.
+#[cfg(feature = "fleet")]
+#[embassy_executor::task]
+async fn heap_watch_task(mqtt: rustyfarian_esp_hal_network::mqtt::MqttHandle) -> ! {
+    let mut seen = mqtt.connect_count();
+    loop {
+        let count = mqtt.connect_count();
+        if count != seen && mqtt.is_connected() {
+            seen = count;
+            log::info!(
+                "Free heap after MQTT connect {}: {} bytes, minimum since boot {} bytes",
+                count,
+                esp_alloc::HEAP.free(),
+                heap_minimum_free()
+            );
+        }
+        Timer::after_millis(HEAP_WATCH_POLL_MS).await;
+    }
 }
 
 /// The device id (`rgb-clock-<mac4>`): the portal's device name and the MQTT client id.
@@ -357,7 +436,9 @@ fn boot_button_reentry(pin: esp_hal::peripherals::GPIO9<'static>) -> ReentryRequ
 async fn main(spawner: Spawner) {
     esp_println::logger::init_logger(log::LevelFilter::Info);
     let peripherals = esp_hal::init(esp_hal::Config::default());
-    esp_alloc::heap_allocator!(size: HEAP_SIZE);
+    #[cfg(feature = "fleet")]
+    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: RECLAIMED_HEAP_SIZE);
+    esp_alloc::heap_allocator!(size: DRAM_HEAP_SIZE);
 
     log::info!(
         "rustyfarian-esp-hal-rgb-clock {} (esp-hal, ESP32-C3, WS2812 DIN GPIO4, {} LEDs)",
@@ -496,6 +577,7 @@ async fn park() -> ! {
 /// Logs lengths only and returns `None` when the broker cannot be used: a missing or
 /// oversized field. The host may be an IPv4 literal or a DNS name; upstream resolves a
 /// name on every connect.
+#[cfg(not(feature = "fleet"))]
 fn mqtt_config(cfg: &ProvisioningConfig) -> Option<MqttConfig<'static>> {
     static HOST: StaticCell<heapless::String<MQTT_STR_MAX>> = StaticCell::new();
     static CLIENT: StaticCell<heapless::String<MQTT_STR_MAX>> = StaticCell::new();
@@ -538,6 +620,97 @@ fn mqtt_config(cfg: &ProvisioningConfig) -> Option<MqttConfig<'static>> {
     Some(config)
 }
 
+/// Fleet image: the broker is the compiled-in one (`build.rs` validated it), the stored
+/// host and port are ignored. Client id and user name are the device id; the password is
+/// the stored one, because the fleet broker has no anonymous access.
+///
+/// Logs lengths and ids only and returns `None` when the session cannot be built.
+#[cfg(feature = "fleet")]
+fn mqtt_config(cfg: &ProvisioningConfig) -> Option<MqttConfig<'static>> {
+    static CLIENT: StaticCell<heapless::String<MQTT_STR_MAX>> = StaticCell::new();
+    static PASS: StaticCell<heapless::String<MQTT_STR_MAX>> = StaticCell::new();
+
+    let Some(mqtt) = cfg.mqtt() else {
+        log::error!("Provisioned record has no MQTT fields");
+        return None;
+    };
+    let Ok(port) = FLEET_MQTT_PORT.parse::<u16>() else {
+        log::error!("Compiled-in fleet broker port is not a number");
+        return None;
+    };
+    log::info!("Fleet broker mqtts://{FLEET_MQTT_HOST}:{port}");
+    log::info!("Stored MQTT broker is ignored by the fleet image");
+    let device = device_id();
+    log::info!("MQTT client id and user name: {}", device);
+    let Some(client_id) = static_str(&CLIENT, &device) else {
+        log::error!("MQTT client id does not fit {MQTT_STR_MAX} bytes");
+        return None;
+    };
+    let Some(password) = mqtt.password() else {
+        log::error!(
+            "Provisioned record has no MQTT password; the fleet broker has no anonymous access"
+        );
+        return None;
+    };
+    let Some(password) = static_str(&PASS, password) else {
+        log::error!("MQTT password does not fit {MQTT_STR_MAX} bytes");
+        return None;
+    };
+    Some(MqttConfig::new(FLEET_MQTT_HOST, port, client_id).with_auth(client_id, password))
+}
+
+/// Fleet image: the R1 anchor (`mqtts://` only, never a fallback) and the nudge subscription.
+///
+/// Upstream makes no connect until the wall clock is set (`clock_gate_open` in the runner),
+/// so the session can be built at once. `None` when the anchor or the topic is unusable.
+#[cfg(feature = "fleet")]
+fn fleet_session(builder: MqttBuilder) -> Option<(MqttBuilder, AppHooks)> {
+    static NUDGE: StaticCell<heapless::String<NUDGE_TOPIC_MAX>> = StaticCell::new();
+
+    let anchor = match TrustAnchor::from_pem(FLEET_ROOT_R1_PEM.as_bytes()) {
+        Ok(anchor) => anchor,
+        Err(e) => {
+            log::error!("Fleet root R1 refused as the trust anchor: {e}");
+            return None;
+        }
+    };
+    let mut topic = heapless::String::<NUDGE_TOPIC_MAX>::new();
+    let id = device_id();
+    if write!(topic, "rustyfarian/ota/{id}/nudge").is_err() {
+        log::error!("Nudge topic does not fit {NUDGE_TOPIC_MAX} bytes");
+        return None;
+    }
+    let topic = NUDGE.init(topic).as_str();
+    log::info!("Subscribing to nudge topic {topic:?}");
+    let builder = builder
+        .subscribe(topic, QoS::AtMostOnce)
+        .with_trust_anchor(anchor);
+    Some((builder, FleetHooks { nudge_topic: topic }))
+}
+
+/// Fleet image hooks: this image has no DDI client, so a nudge is only logged.
+#[cfg(feature = "fleet")]
+struct FleetHooks {
+    nudge_topic: &'static str,
+}
+
+#[cfg(feature = "fleet")]
+impl Hooks for FleetHooks {
+    fn other_message(&mut self, topic: &str, _payload: &[u8]) -> bool {
+        if topic != self.nudge_topic {
+            return false;
+        }
+        log::info!("nudge received; this image has no DDI client");
+        true
+    }
+}
+
+/// Default image: plain MQTT as configured, no extra hooks.
+#[cfg(not(feature = "fleet"))]
+fn fleet_session(builder: MqttBuilder) -> Option<(MqttBuilder, AppHooks)> {
+    Some((builder, ()))
+}
+
 /// Provisioned path: join Wi-Fi, then hand the link, MQTT and the ring to the clock app.
 ///
 /// The ring already shows the rainbow (`ring_task`'s default), which also stays when the
@@ -560,10 +733,11 @@ async fn run_station(spawner: Spawner, handle: AsyncWifiHandle, cfg: &Provisioni
     let Some(config) = mqtt_config(cfg) else {
         park().await
     };
-    let (mqtt, mqtt_runner) = match MqttBuilder::new(config)
-        .subscribe(TICK_TOPIC, QoS::AtLeastOnce)
-        .build(stack)
-    {
+    let builder = MqttBuilder::new(config).subscribe(TICK_TOPIC, QoS::AtLeastOnce);
+    let Some((builder, hooks)) = fleet_session(builder) else {
+        park().await
+    };
+    let (mqtt, mqtt_runner) = match builder.build(stack) {
         Ok(pair) => pair,
         Err(e) => {
             log::error!("MQTT build failed: {}", e);
@@ -571,6 +745,10 @@ async fn run_station(spawner: Spawner, handle: AsyncWifiHandle, cfg: &Provisioni
         }
     };
     spawner.spawn(mqtt_task(mqtt_runner).expect("mqtt task"));
+    #[cfg(feature = "fleet")]
+    spawner.spawn(sntp::sntp_task(stack, &LINK).expect("sntp task"));
+    #[cfg(feature = "fleet")]
+    spawner.spawn(heap_watch_task(mqtt).expect("heap watch task"));
     log::info!("Subscribed to tick topic {:?}", TICK_TOPIC);
 
     let mode = clock_pure::parse_hands(HANDS_RAW).unwrap_or_default();
@@ -581,7 +759,7 @@ async fn run_station(spawner: Spawner, handle: AsyncWifiHandle, cfg: &Provisioni
         mode,
         diagnostics: Some(diagnostics),
     };
-    clock_app::run(&LINK, &mqtt, &mut HalRing, (), app_config).await
+    clock_app::run(&LINK, &mqtt, &mut HalRing, hooks, app_config).await
 }
 
 /// Portal path: serve the captive portal until the session ends, then reboot.
