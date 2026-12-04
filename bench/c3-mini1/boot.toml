@@ -1,0 +1,33 @@
+# Boot of the ESP-IDF clock on a board that holds no portal PSK and no stored Wi-Fi record (ring on GPIO4).
+# Contract (ADR-008, the same one the Wokwi scenarios wait for): one `No portal PSK` ERROR line
+# (src/main.rs, either variant), then the red pulse thread's start line (src/rgb_clock.rs), then the
+# firmware parks with the portal closed. Changing either log line means changing this check.
+# Neither `just flash` nor the remote bench erases NVS or the portal_psk sector, so a board that has
+# a PSK or is provisioned fails the first step; see bench/README.md "Board state".
+# Unattended (and remote): the two lines, then a 60 s watch for a crash or a reboot.
+# Attended: watch the ring for 30 s, then one question.
+examples = ["idf_c3_rgb_clock"]
+
+[[step]]
+say = "The log must show the `No portal PSK` error, then the start of the red pulse"
+expect = ['No portal PSK', 'Starting provisioning indicator \(red, no portal PSK pulse\)']
+reject = 'Failed to create provisioning pulse effect|Provisioning pulse update error|Provisioning display error|PANIC|panicked|Guru Meditation|abort\(\)|WDT'
+timeout = 20
+arm = false       # the boot log is printed during the reset, before the step
+
+[[step]]
+say = "Stay parked for 60 s; the log must show no crash, no reboot and no ring error"
+duration = 60
+reject = 'Failed to create provisioning pulse effect|Provisioning pulse update error|Provisioning display error|PANIC|panicked|Guru Meditation|abort\(\)|WDT|ESP-ROM:|rst:0x'
+arm = false
+
+[[step]]
+say = "The ring pulses red: all 12 LEDs together, dim, one slow pulse about every 8 s"
+duration = 30   # about four pulses; Enter ends it early
+reject = 'Failed to create provisioning pulse effect|Provisioning pulse update error|Provisioning display error|PANIC|panicked|Guru Meditation|abort\(\)|WDT'  # attended step right after the reset in --attended runs: reads the boot banner, so reject_reboot is left out
+attended = true
+arm = false
+
+[[step]]
+say = "Answer for the whole watch"
+confirm = "Did the ring pulse red on all 12 LEDs for the whole watch, with no other colour and no flicker?"

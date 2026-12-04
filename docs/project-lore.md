@@ -293,3 +293,13 @@ Fix: write the fake to a temporary file beside the target and `mv -f` it into pl
 **`save-to` in Wokwi CI scenario files resolves relative to the scenario file, not the project root.**
 A scenario at `wokwi/test-startup.yaml` with `save-to: ../screenshots/foo.png` writes to `screenshots/foo.png` at the project root — not `./screenshots/foo.png` relative to whatever directory the CI runner uses.
 Keep `save-to` paths relative to the scenario file when authoring new scenarios.
+
+**A `wokwi` job that fails with "serial log is missing or empty" and a tiny `wokwi-screenshots` artifact means Wokwi refused to simulate, usually for quota.**
+The free plan gives 50 CI minutes in a rolling 30-day window with no reset date, and `wokwi-cli` exits with `API Error: You have used up your Free plan monthly CI minute quota` before it writes any serial output.
+A scenario that times out burns its full `timeout` on every run, so a broken `wait-serial` empties the quota in about 15 runs.
+Read the scenario step log before touching the scenarios; a real scenario failure leaves a serial log.
+
+**The `wait-serial` strings in `wokwi/*.yaml` are a contract with firmware log lines, and `continue-on-error` hid a broken one for weeks.**
+`74bba35` removed the rainbow start line, both scenarios timed out from then on, and the job stayed green because the check step only printed warnings.
+`scripts/wokwi-check.sh` now decides the job result: it fails on a non-`success` outcome, a missing log, a missing `No portal PSK` line, a panic marker, a pulse error or a second `rst:0x` banner.
+Change `No portal PSK` (`src/main.rs`) or `Starting provisioning indicator` (`src/rgb_clock.rs`) only together with the scenarios.

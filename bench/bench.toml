@@ -1,0 +1,18 @@
+# Bench definition for rustyfarian-bench; run from this repo with `just bench <board>`.
+# Scenarios live in bench/<board>/*.toml; see bench/README.md.
+
+[commands]
+build = ["just", "build", "{example}"]
+# `just flash` takes no port; scripts/detect-port.sh reads ESPFLASH_PORT, so the detected port is pinned that way.
+# It opens no monitor, and like the remote bench it keeps NVS and the portal_psk sector.
+flash = ["env", "ESPFLASH_PORT={port}", "just", "flash", "{example}"]
+# `just bench-submit` uploads this merged image to the remote bench host; same bootloader and partition table as `flash`.
+image = ["just", "save-image", "{example}", "{image}"]
+
+[boards.c6]
+chip = "esp32c6"
+name = "ESP32-C6-DevKitC-1, 12-LED WS2812 ring on GPIO18"
+
+[boards.c3-mini1]
+chip = "esp32c3"
+name = "ESP32-C3-DevKitM-1 (ESP32-C3-MINI-1), 12-LED WS2812 ring on GPIO4"

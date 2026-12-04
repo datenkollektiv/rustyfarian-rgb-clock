@@ -39,7 +39,7 @@ Pass criteria:
 
 - Root `Cargo.toml` `[workspace.dependencies]` — every shared version, with a comment on each coordination constraint.
 - `rust-toolchain.toml` **and** `.github/workflows/rust.yml` — the pinned nightly; both sites move together.
-- `Cargo.lock` is git-ignored; `just update` refreshes in-range transitives.
+- `Cargo.lock` is committed since wave `2026-12`, so `just wave` can check that every one-copy crate resolves once; `just update` refreshes in-range transitives.
 
 ### Upstream release-wave runbook
 

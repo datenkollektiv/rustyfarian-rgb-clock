@@ -5,6 +5,11 @@
 members = ["crates/clock-pure", "crates/clock-app", "crates/rustyfarian-esp-hal-rgb-clock"]
 resolver = "2"
 
+# The versions this repo is built against: rustyfarian-ci `conventions/waves/2026-12.toml`
+# (`just wave`).
+[workspace.metadata.rustyfarian]
+wave = "2026-12"
+
 [workspace.package]
 authors = ["Florian Waibel <fwaibel@datenkollektiv.de>"]
 edition = "2021"
@@ -17,8 +22,8 @@ log = "0.4"
 rgb = "0.8"
 
 # ESP-IDF dependencies
-esp-idf-hal = "0.47"
-esp-idf-svc = "0.53"
+esp-idf-hal = "0.48"
+esp-idf-svc = "0.54"
 
 # Local crate (app-specific)
 clock-pure = { path = "crates/clock-pure" }
@@ -30,31 +35,28 @@ clock-app = { path = "crates/clock-app" }
 # fails to accept the ws2812 LED (see docs/project-lore.md "Toolchain &
 # Dependencies"). Bump these crates together and re-verify, rather than
 # upgrading one in isolation.
-# Known split (accepted): ws2812 0.9 brings pennant 0.9, while network 0.8 below
-# still uses pennant 0.7. It builds because neither tier hands the LED to network
-# (`WiFiManager::new_without_led`, esp-hal ws2812 without `pennant`). Close it when
-# network moves to the ws2812 0.9 wave.
+# Wave 2026-12 closed the earlier split: ws2812 0.10 and network 0.9 both use pennant 0.10.
 
-# External crates from rustyfarian-ws2812 — published to crates.io at 0.9.0
-ferriswheel = "0.9.0"
-rustyfarian-esp-idf-ws2812 = "0.9.0"
+# External crates from rustyfarian-ws2812 — published to crates.io at 0.10.0
+ferriswheel = "0.10"
+rustyfarian-esp-idf-ws2812 = "0.10"
 
-# External crates from rustyfarian-network — published to crates.io at 0.8.0.
+# External crates from rustyfarian-network — published to crates.io at 0.9.0.
 # Every manifest naming rustyfarian-esp-idf-network, rustyfarian-esp-hal-network or
 # juggler must use the same version, so the graph has ONE juggler and the parity
 # traits stay one type (docs/adr/006-one-clock-app-on-both-tiers.md).
 # `default = []`, so an explicit feature list is required. The DDI client is not here:
 # the firmware feature `ddi-lab` adds `ota-ddi` and `ota-ddi-insecure-http`
 # (docs/adr/007-ddi-is-the-only-ota-path.md), so the default build carries no OTA code.
-rustyfarian-esp-idf-network = { version = "0.8.0", default-features = false, features = ["wifi", "mqtt", "provisioning"] }
+rustyfarian-esp-idf-network = { version = "0.9", default-features = false, features = ["wifi", "mqtt", "provisioning"] }
 
 # Platform-agnostic juggler traits (`NetworkLink`, `MqttClient`) for the shared clock app,
 # same version as above. Tier crates add their own features; `mock` is for host tests.
-juggler = { version = "0.8.0", default-features = false, features = ["wifi", "mqtt"] }
+juggler = { version = "0.9", default-features = false, features = ["wifi", "mqtt"] }
 
 [package]
 name = "rustyfarian-rgb-clock"
-version = "0.3.0"
+version = "0.4.0"
 authors.workspace = true
 edition.workspace = true
 rust-version = "1.95"
@@ -111,5 +113,5 @@ ferriswheel.workspace = true
 
 [build-dependencies]
 clock-pure.workspace = true
-embuild = "0.33"
+embuild = "0.33.7"
 

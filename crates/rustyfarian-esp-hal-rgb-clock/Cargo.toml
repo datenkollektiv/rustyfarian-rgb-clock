@@ -34,8 +34,8 @@ esp32c3 = [
 ]
 
 [dependencies]
-# September 2026 esp-hal wave, exact pins copied from the upstream workspaces.
-esp-hal = { version = "=1.2.2", features = ["unstable"] }
+# Wave 2026-12 stack, exact pins as in rustyfarian-ci `conventions/waves/2026-12.toml`.
+esp-hal = { version = "=1.2.3", features = ["unstable"] }
 esp-rtos = { version = "=0.4.0", default-features = false, features = ["embassy"] }
 esp-bootloader-esp-idf = { version = "=0.6.0", default-features = false }
 # Console is the UART bridge. No `defmt` feature: defmt sections broke the IDF link
@@ -46,7 +46,7 @@ embassy-executor = { version = "=0.10.0", default-features = false }
 embassy-time = { version = "=0.5.1", default-features = false }
 # `default-features = false` is mandatory: upstream defaults to esp32c6.
 # No `pennant` feature: the clock never hands the ring to the network crate.
-rustyfarian-esp-hal-ws2812 = { version = "0.9.0", default-features = false, features = ["unstable"] }
+rustyfarian-esp-hal-ws2812 = { version = "0.10", default-features = false, features = ["unstable"] }
 rgb = "0.8"
 log = "0.4"
 clock-pure = { path = "../clock-pure" }
@@ -55,8 +55,8 @@ clock-app = { path = "../clock-app" }
 # so the graph has one juggler (docs/adr/006-one-clock-app-on-both-tiers.md).
 # `default-features = false` keeps the `ws2812` feature off: our own ws2812
 # dependency above is the only one.
-rustyfarian-esp-hal-network = { version = "0.8.0", default-features = false, features = ["provisioning", "mqtt", "embassy", "rt"] }
-juggler = { version = "0.8.0", default-features = false, features = ["wifi", "mqtt"] }
+rustyfarian-esp-hal-network = { version = "0.9", default-features = false, features = ["provisioning", "mqtt", "embassy", "rt"] }
+juggler = { version = "0.9", default-features = false, features = ["wifi", "mqtt"] }
 static_cell = "2.1"
 heapless = "0.9"
 # Same exact pins as the network crate, so the graph keeps one version of each.
@@ -65,7 +65,7 @@ esp-alloc = "=0.11.0"
 # provides the `NorFlash` impl the provisioning store needs.
 esp-storage = { version = "=0.10.0", default-features = false, features = ["critical-section", "embedded-storage"] }
 esp-radio = { version = "=1.0.0-beta.1", default-features = false }
-embassy-net = { version = "=0.8.0", default-features = false }
+embassy-net = { version = "=0.9.1", default-features = false }
 embassy-sync = { version = "=0.8.0", default-features = false }
 
 [build-dependencies]

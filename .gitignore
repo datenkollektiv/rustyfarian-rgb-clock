@@ -13,9 +13,13 @@ review-queue/
 
 /.embuild
 /target
-/Cargo.lock
 # ESP-IDF component manager lock files; the managed components are pinned in Cargo.toml.
 /components_*.lock
 tmp/
 audit/
 shared-secrets/
+# Bench run artefacts: local serial logs and verdicts, appended on every run.
+bench/*/logs/
+bench/*/results.jsonl
+# Per-machine bench values (board MACs).
+bench/bench.local.toml
