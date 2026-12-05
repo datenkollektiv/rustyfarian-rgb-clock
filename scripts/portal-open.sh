@@ -6,8 +6,8 @@ set -euo pipefail
 # its `Rustyfarian-XXXX` access point with the stored password and waits until the
 # portal answers. `just portal-submit` then fills in the form.
 #
-# The clock is named by its device id (rgb-clock-dbbd), the id's last four characters
-# (dbbd) or its MAC; with one clock in the store the argument can be left out. The
+# The clock is named by its device id (rgb-clock-abcd), the id's last four characters
+# (abcd) or its MAC; with one clock in the store the argument can be left out. The
 # board is never touched over USB: reading it would reset it and close a portal that
 # was opened with the BOOT button.
 #
@@ -18,6 +18,7 @@ set -euo pipefail
 # the local process list for a moment. It is never printed or written to a file.
 #
 # Usage: scripts/portal-open.sh [device-id | mac4 | mac]
+#   PORTAL_SSID          the access point name, when it is not Rustyfarian-<last four of the id>
 #   PORTAL_WIFI_DEVICE   the Wi-Fi device on macOS (default: the hardware port "Wi-Fi")
 #   PORTAL_PSK_STORE     the store path (default shared-secrets/portal-psk.yaml)
 
@@ -53,7 +54,7 @@ fi
 mac="${match%% *}"
 device_id="${match#* }"
 suffix="$(printf '%s' "${device_id##*-}" | tr 'a-f' 'A-F')"
-ssid="Rustyfarian-$suffix"
+ssid="${PORTAL_SSID:-Rustyfarian-$suffix}"
 
 psk="$(sops decrypt --extract "[\"$mac\"][\"ap_password\"]" "$store")" \
     || die "could not read the portal password of $device_id from $store"

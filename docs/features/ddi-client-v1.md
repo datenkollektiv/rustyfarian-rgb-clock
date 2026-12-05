@@ -63,11 +63,11 @@ Requested by the fleet on 2026-11-23; ESP-IDF tier only.
 - [ ] Bench run on the C6: enrolment, forced update, unhealthy rollback, measured interval
 - [x] Pin moved to the upstream release (network 0.8.0 from crates.io), patch dropped
 - [x] Documentation updated (README, `AGENTS.md`, runbook, CHANGELOG)
-- [x] Fleet test passed on the C3 `rgb-clock-dbbd` (2026-11-26)
+- [x] Fleet test passed on a C3 (2026-11-26)
 - [ ] Adoption reply sent to the fleet: the pinned version, the gates, the image size, the measured figure
 
 ## Session Log
 
 - 2026-11-23 — Feature doc created; implementation done against the path patch, all gates green, lab image 1,708,128 B on C6 (93%) and 1,627,984 B on C3 (88%); reviewed (code, SSDLC, justfile); bench run and pin open.
 - 2026-11-25 — Network 0.8.0 from crates.io, no source change; `verify`, `verify-fw`, `verify-hal c3`, C3 check and clippy, `image-check`, `ci-test`, `deny` green; C3 lab image 1,629,248 B (88%).
-- 2026-11-26 — Fleet test passed on the C3 `rgb-clock-dbbd` with the 0.8.0 lab image; feature doc cleared of fleet-internal ids.
+- 2026-11-26 — Fleet test passed on a C3 with the 0.8.0 lab image; feature doc cleared of fleet-internal ids.

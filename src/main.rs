@@ -12,10 +12,10 @@ use esp_idf_hal::gpio::{InputPin, PinDriver, Pull};
 use esp_idf_hal::modem::Modem;
 use esp_idf_hal::peripherals::Peripherals;
 use esp_idf_svc::eventloop::EspSystemEventLoop;
-use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::partition::EspPartition;
 use esp_idf_svc::sntp::{EspSntp, OperatingMode, SntpConf, SyncMode};
 use rustyfarian_esp_idf_network::mqtt::{MqttBuilder, QoS};
+use rustyfarian_esp_idf_network::nvs::{NvsHardware, NvsPartition, NvsProtection};
 use rustyfarian_esp_idf_network::provisioning::{
     run_wifi_mqtt_portal, BootConfig, DeviceName, PortalConfig, PortalDefaults, PortalOutcome,
     ProvisioningEvent, ProvisioningStore, ReentryRequest, SchemaProfile, WifiMqttBoot,
@@ -102,7 +102,11 @@ fn main() -> anyhow::Result<()> {
 fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
     let peripherals = Peripherals::take()?;
     let sys_loop = EspSystemEventLoop::take()?;
-    let nvs = EspDefaultNvsPartition::take()?;
+    // The one NVS open of the boot, before anything else touches NVS: both tiers keep the
+    // OTA records and the provisioning record in the standard `nvs` partition. A refusal or
+    // a full partition is fatal here and never erased by the firmware.
+    let nvs = NvsPartition::open(NvsHardware::new(), NvsProtection::Plaintext)
+        .context("failed to open the NVS partition")?;
 
     // Before anything that could crash: if this boot came from the slot the
     // last OTA attempt targeted, record that the attempt was activated, so a
@@ -110,7 +114,7 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
     #[cfg(feature = "ddi-lab")]
     let lab_boot = {
         ota::log_nvs_stats();
-        ota::LabBoot::open(booted_at, nvs.clone())
+        ota::LabBoot::open(booted_at, &nvs)
     };
 
     // The clock ring follows the rustyfarian standard WS2812 data pin per chip
@@ -154,7 +158,7 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
         );
     }
     let loaded = WifiMqttBoot::load_with_reentry(
-        nvs.clone(),
+        &nvs,
         || {
             if psk.is_some() {
                 boot_button_reentry(gpio9)
@@ -169,11 +173,11 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
         WifiMqttLoadOutcome::Ready(boot) => boot,
         WifiMqttLoadOutcome::NotProvisioned => {
             log::info!("Not provisioned — entering SoftAP provisioning");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
+            return run_provisioning(peripherals.modem, sys_loop, &nvs, clock, psk);
         }
         WifiMqttLoadOutcome::PortalRequested => {
             log::info!("Re-entry: portal requested — the stored record is kept");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
+            return run_provisioning(peripherals.modem, sys_loop, &nvs, clock, psk);
         }
         WifiMqttLoadOutcome::FactoryResetRequested => {
             // A pending update rolls back before the erase, so the previous image keeps
@@ -186,7 +190,7 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
             // The library never erases. Best-effort: continue into the portal even if
             // the erase fails or is skipped, so the board stays reachable.
             if erase {
-                match ProvisioningStore::open(nvs.clone()).and_then(|mut s| s.erase_all()) {
+                match ProvisioningStore::open(&nvs).and_then(|mut s| s.erase_all()) {
                     Ok(()) => log::info!("Re-entry: stored record erased"),
                     Err(e) => {
                         log::warn!("Re-entry: erase failed ({e:#}); continuing into the portal")
@@ -197,16 +201,16 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
                     "Re-entry: factory reset skipped, the slot state is unknown; the stored record is kept and the portal can change it"
                 );
             }
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
+            return run_provisioning(peripherals.modem, sys_loop, &nvs, clock, psk);
         }
         WifiMqttLoadOutcome::OtherProfile(profile) => {
             log::warn!("Provisioned under {profile:?}, not WifiMqttDevice — re-provisioning");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
+            return run_provisioning(peripherals.modem, sys_loop, &nvs, clock, psk);
         }
         // `WifiMqttLoadOutcome` is `#[non_exhaustive]`.
         other => {
             log::warn!("Unexpected load outcome {other:?} — entering provisioning");
-            return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
+            return run_provisioning(peripherals.modem, sys_loop, &nvs, clock, psk);
         }
     };
 
@@ -224,14 +228,14 @@ fn start(#[cfg(feature = "ddi-lab")] booted_at: Instant) -> anyhow::Result<()> {
     #[cfg(feature = "ddi-lab")]
     if let Err(e) = ota::token(boot.config()) {
         log::error!("{e:#} — re-provisioning");
-        return run_provisioning(peripherals.modem, sys_loop, nvs, clock, psk);
+        return run_provisioning(peripherals.modem, sys_loop, &nvs, clock, psk);
     }
 
     log::info!("Provisioned (wifi_mqtt) — booting clock");
     run_clock(
         peripherals.modem,
         sys_loop,
-        nvs,
+        &nvs,
         clock,
         boot,
         #[cfg(feature = "ddi-lab")]
@@ -269,7 +273,7 @@ fn log_heap(when: &str) {
 fn run_clock(
     modem: Modem<'static>,
     sys_loop: EspSystemEventLoop,
-    nvs: EspDefaultNvsPartition,
+    nvs: &NvsPartition,
     clock: IdfRing,
     boot: WifiMqttBoot,
     #[cfg(feature = "ddi-lab")] lab_boot: ota::LabBoot,
@@ -296,7 +300,7 @@ fn run_clock(
     let wifi = WiFiManager::new_without_led(
         modem,
         sys_loop,
-        Some(nvs),
+        nvs.esp_partition(),
         boot.wifi_config().connect_nonblocking(),
     )?;
     #[cfg(feature = "ddi-lab")]
@@ -533,7 +537,7 @@ fn park_without_portal(clock: IdfRing) -> anyhow::Result<()> {
 fn run_provisioning(
     modem: Modem<'static>,
     sys_loop: EspSystemEventLoop,
-    nvs: EspDefaultNvsPartition,
+    nvs: &NvsPartition,
     clock: IdfRing,
     psk: Option<&str>,
 ) -> anyhow::Result<()> {
@@ -548,9 +552,6 @@ fn run_provisioning(
     // Amber "pairing mode" pulse on the ring while the portal waits. The thread
     // runs until the restart below.
     let _pulse_handle = rgb_clock::run_provisioning_animation(clock);
-
-    // Keep a clone for the factory-reset erase path before `nvs` is moved.
-    let nvs_for_erase = nvs.clone();
 
     // WPA2 AP: the password is the per-device PSK written over USB (ADR-008), so the
     // DDI token and the passwords never cross an open network. Never format
@@ -604,7 +605,7 @@ fn run_provisioning(
             // Erase the provisioning namespace so the next boot re-enters the portal.
             // Best-effort: log and restart even if the erase fails — a stranded
             // device is worse than a retry on the next boot.
-            match ProvisioningStore::open(nvs_for_erase).and_then(|mut s| s.erase_all()) {
+            match ProvisioningStore::open(nvs).and_then(|mut s| s.erase_all()) {
                 Ok(()) => log::info!("Factory reset — provisioning store erased"),
                 Err(e) => log::warn!("Factory reset: erase_all failed (retry next boot): {e:#}"),
             }

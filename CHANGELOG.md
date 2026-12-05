@@ -9,17 +9,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- **Breaking:** the `ddi-lab` image talks to the DDI server over https only, with the fleet root R1 (`certs/fleet-root-r1.crt`) as its one trust anchor (ADR-010); `DDI_BASE_URL` must be `https://`, and an `http://` URL fails the build.
+- **Breaking:** the `ddi-lab` image talks to the DDI server over https only, with the fleet root R1 as its one trust anchor (ADR-010), supplied at build time through `FLEET_ROOT_CERT` (default: the git-ignored `certs/fleet-root-r1.crt`) and pinned by fingerprint in the build script; check, lint and CI builds use a tracked stand-in that the build accepts only with `*.invalid` hosts; `DDI_BASE_URL` must be `https://`, and an `http://` URL fails the build.
 - The `ddi-lab` DDI client starts only once the wall clock has reached the build-time floor; a pending image whose clock is still unset at the 120 s health deadline rolls back, and SNTP restarts at link-up so the clock is set a few seconds after it.
 - **Breaking:** the `ddi-lab` image takes the tick and the nudge over mqtts only, with the same trust anchor, from a broker compiled in (`FLEET_MQTT_HOST`, required, and `FLEET_MQTT_PORT`, default 8883; ADR-011); the broker host, port and client id stored by the portal are ignored.
 - The `ddi-lab` image starts its MQTT session and the clock app only once the wall clock has reached the build-time floor, so the ring stays dark until then.
 - **Breaking:** no NTP server is built in any more: `NTP_SERVER` is required for `ddi-lab` builds, as is `FLEET_MQTT_HOST`, and the default image starts SNTP only when `NTP_SERVER` is set.
 - The firmware's TLS offer is TLS 1.2 with ECDHE-ECDSA on P-256 only, with certificate validity dates checked (`CONFIG_MBEDTLS_HAVE_TIME_DATE`).
+- The esp-hal image no longer hangs: a panic or a provisioning store that cannot be opened resets the board after 3 s, and a task that cannot be spawned logs and resets instead of panicking.
+- An esp-hal image that is pending verification after an OTA activation resets instead of waiting in the portal, on the no-PSK pulse or on an unusable MQTT config, so the bootloader rolls it back; it offers no BOOT window. An image flashed over USB behaves as before. A health deadline and mark-valid follow with the esp-hal DDI client.
+- `just image-check-hal` also checks that the esp-hal image fits both OTA slots.
 
 ### Added
 
-- `just trust-anchor-check` (part of `just verify`): the compiled-in trust anchor is exactly the fleet root R1.
+- `just trust-anchor-tests` (part of `just verify`): host tests for the trust-anchor pin both build scripts enforce; `just trust-anchor-check [file]` cross-checks a copy of the fleet root R1 with openssl.
 - The esp-hal `fleet` image for the ESP32-C3 (`just build-hal-fleet`, `flash-hal-fleet`, `check-hal-fleet`, `clippy-hal-fleet` and `verify-hal-fleet`): mqtts to a broker compiled in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`, with the fleet root R1, SNTP with the build-time floor from `NTP_SERVER`, and the nudge topic logged (ADR-011); opt-in, the default esp-hal image is unchanged, and the build needs CMake and clang.
+- The esp-hal build takes `FIRMWARE_VERSION_OVERRIDE` like the ESP-IDF build: the boot line, the portal and the app descriptor report it.
+- `just ddi-bundle hal_c3_rgb_clock <version>` writes the fleet bundle of the esp-hal fleet image, with the tier in the bundle name.
+- `just firmware-version-tests` (part of `just verify`): host tests for the version override both build scripts share.
 
 ## [0.4.0] - 2026-12-04
 

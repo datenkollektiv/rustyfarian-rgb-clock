@@ -36,6 +36,8 @@ esp32c3 = [
 # Needs FLEET_MQTT_HOST and NTP_SERVER at build time and clang for Mbed TLS (`just *-hal-fleet`).
 fleet = [
     "rustyfarian-esp-hal-network/mqtt-tls",
+    "rustyfarian-esp-hal-network/ota-ddi",
+    "rustyfarian-esp-hal-network/flash-size-fallback",
     "dep:sntpc",
     "dep:sntpc-net-embassy",
     "dep:smoltcp",
@@ -45,14 +47,16 @@ fleet = [
 ]
 
 [dependencies]
-# Wave 2026-12 stack, exact pins as in rustyfarian-ci `conventions/waves/2026-12.toml`.
+# Wave 2026-12b stack (unchanged from 2026-12), exact pins as in rustyfarian-ci `conventions/waves/2026-12b.toml`.
 esp-hal = { version = "=1.2.3", features = ["unstable"] }
 esp-rtos = { version = "=0.4.0", default-features = false, features = ["embassy"] }
 esp-bootloader-esp-idf = { version = "=0.6.0", default-features = false }
 # Console is the UART bridge. No `defmt` feature: defmt sections broke the IDF link
 # and the tiers share one Cargo.lock.
 esp-println = { version = "=0.18.0", default-features = false, features = ["uart", "critical-section", "log-04"] }
-esp-backtrace = { version = "=0.20.0", default-features = false, features = ["panic-handler", "println"] }
+# `custom-halt`: after the backtrace a panic calls `custom_halt` (main.rs), which resets
+# instead of spinning, so a pending OTA image rolls back.
+esp-backtrace = { version = "=0.20.0", default-features = false, features = ["panic-handler", "println", "custom-halt"] }
 embassy-executor = { version = "=0.10.0", default-features = false }
 embassy-time = { version = "=0.5.1", default-features = false }
 # `default-features = false` is mandatory: upstream defaults to esp32c6.
@@ -66,8 +70,8 @@ clock-app = { path = "../clock-app" }
 # so the graph has one juggler (docs/adr/006-one-clock-app-on-both-tiers.md).
 # `default-features = false` keeps the `ws2812` feature off: our own ws2812
 # dependency above is the only one.
-rustyfarian-esp-hal-network = { version = "0.9", default-features = false, features = ["provisioning", "mqtt", "embassy", "rt"] }
-juggler = { version = "0.9", default-features = false, features = ["wifi", "mqtt"] }
+rustyfarian-esp-hal-network = { version = "0.10", default-features = false, features = ["provisioning", "mqtt", "embassy", "rt"] }
+juggler = { version = "0.10", default-features = false, features = ["wifi", "mqtt"] }
 static_cell = "2.1"
 heapless = "0.9"
 # Same exact pins as the network crate, so the graph keeps one version of each.
@@ -87,3 +91,4 @@ critical-section = { version = "1", optional = true }
 
 [build-dependencies]
 clock-pure = { path = "../clock-pure" }
+sha2 = { version = "0.11", default-features = false }

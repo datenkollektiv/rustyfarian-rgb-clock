@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # flash-hal.sh — flash the bare-metal esp-hal image for a chip; `--monitor` also opens the monitor.
-# Usage: flash-hal.sh <chip> <hal-target-dir> [idf-target-dir] [--monitor]
+# Usage: flash-hal.sh <chip> <hal-target-dir> [idf-target-dir] [--monitor|--ota-table]
 # Reuses the IDF-built bootloader of the pinned ESP-IDF when one exists; otherwise espflash falls
 # back to its bundled bootloader. Uses espflash's default partition table (app at
-# 0x10000), not partitions.csv: the hal tier has no OTA yet.
+# 0x10000), not partitions.csv: the default hal image has no OTA.
+# `--ota-table` is for the fleet image, whose DDI runtime needs two OTA slots: it writes
+# partitions.csv, puts the app into ota_0 and erases otadata, so the bootloader starts ota_0.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,10 +21,12 @@ hal_dir="$2"
 idf_dir="${3:-target}"
 # `just run-hal` forwards --monitor; `just flash-hal` flashes only.
 monitor_args=()
+table_args=()
 case "${4:-}" in
     "") ;;
     --monitor) monitor_args=(--monitor) ;;
-    *) printf 'Error: unknown option %s (expected --monitor)\n' "$4" >&2; exit 2 ;;
+    --ota-table) table_args=(--partition-table "$SCRIPT_DIR/../partitions.csv" --erase-parts otadata) ;;
+    *) printf 'Error: unknown option %s (expected --monitor or --ota-table)\n' "$4" >&2; exit 2 ;;
 esac
 chip_env="$("$SCRIPT_DIR/hal-chip-env.sh" "$chip")"
 eval "$chip_env"
@@ -49,6 +53,7 @@ fi
 
 exec espflash flash --chip "$ESPFLASH_CHIP" --ignore-app-descriptor --flash-size 4mb \
     ${bootloader_args[@]+"${bootloader_args[@]}"} \
+    ${table_args[@]+"${table_args[@]}"} \
     ${port_args[@]+"${port_args[@]}"} \
     ${monitor_args[@]+"${monitor_args[@]}"} \
     "$elf"

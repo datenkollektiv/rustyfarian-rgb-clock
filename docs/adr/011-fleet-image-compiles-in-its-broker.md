@@ -57,7 +57,7 @@ It has no wall clock of its own, and its 72 KiB heap does not fit one `mqtts://`
    The stored host, port and client id are ignored.
 3. The client id and the MQTT user name are the device id (`rgb-clock-<mac4>`), and the password is the stored one.
    A record without a password logs an error and parks the image, so it never connects.
-4. The one trust anchor is the fleet root R1 from `certs/fleet-root-r1.crt`, and the session is `mqtts://` only, with the host name check on and no fallback.
+4. The one trust anchor is the fleet root R1, supplied at build time through `FLEET_ROOT_CERT` and pinned by the build script (ADR-010, amendment 2026-12-11), and the session is `mqtts://` only, with the host name check on and no fallback.
 5. The wall clock comes from SNTP at `NTP_SERVER` (required; a host name or an IPv4 address).
    An answer counts only from the build-time floor `CLOCK_FLOOR_SECS` on, because upstream's gate knows only 2024-01-01; a lower answer never sets the clock.
    The build fails when there is neither `SOURCE_DATE_EPOCH` nor git history, so the floor cannot fall back silently to 2024-01-01.

@@ -232,7 +232,7 @@ The feature doc asks what this line reports on the C6, so note its exact text.
 | `DDI poll answered: NotFound` | No target exists for the device id | Set `DDI_CONTROLLER_ID` to the device id, then run `just ddi-ensure-target` |
 | Build fails in `build.rs`: `DDI_BASE_URL must start with https://` | A left-over `http://` base URL | Use the `https://` URL of the DDI server; the image never talks plain HTTP |
 | `Wall clock still below the build-time floor` and no DDI poll | SNTP has not set the clock, so no TLS connect is allowed | Check that UDP 123 to the NTP server (`NTP_SERVER`) is reachable from the clock's network |
-| Every DDI poll fails with the server unreachable while the link is up | The TLS handshake failed: the server leaf is not issued by R1, is expired, or its name differs from the URL host | Check the leaf with `openssl s_client -connect <lab-host>:<port> -CAfile certs/fleet-root-r1.crt -verify_hostname <lab-host>` |
+| Every DDI poll fails with the server unreachable while the link is up | The TLS handshake failed: the server leaf is not issued by R1, is expired, or its name differs from the URL host | Check the leaf with `openssl s_client -connect <lab-host>:<port> -CAfile "$FLEET_ROOT_CERT" -verify_hostname <lab-host>` |
 | `ddi-assign` says the bundle is missing | The bundle was not copied under the device id in the network checkout | Repeat the copy step, or check the file names |
 | `ddi-assign` says no action was created | The same set is already installed or running on the target | Use a new version, or run `just ddi-target-reset` to start the target over |
 | `module ... holds an artifact with sha256 ...` | A rebuilt image was given a version that was already uploaded | Build and publish under a new version |

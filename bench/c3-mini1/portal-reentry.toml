@@ -1,0 +1,26 @@
+# BOOT re-entry of the bare-metal fleet image (fleet R20b) on a provisioned board with a portal
+# PSK: a short BOOT press after a reset reopens the same WPA2 portal and keeps the record.
+# The remote bench cannot press BOOT, so a person at the bench presses RESET and then BOOT
+# briefly while this check keeps the serial log; a hold of 3 s is the factory reset.
+# The waits fit under the bench's default job timeout of 600 s, flash included.
+examples = ["hal_c3_rgb_clock"]
+
+[[step]]
+say = "The provisioned board offers the re-entry window"
+expect = ['rustyfarian-esp-hal-rgb-clock', 'Re-entry: press BOOT within']
+reject = 'No portal PSK|Portal PSK read failed|OutOfBounds|panicked|PANIC'
+timeout = 30
+arm = false       # the boot log is printed during the reset, before the step
+
+[[step]]
+say = "Within 4 minutes: RESET, then a short BOOT press; the portal reopens on the stored PSK"
+expect = ['BOOT released early', 'the stored record is kept', 'Provisioning AP "Rustyfarian-[0-9A-F]{4}" up']
+reject = 'factory reset requested|stored record erased|softap is open|panicked|PANIC'
+timeout = 240
+arm = false
+
+[[step]]
+say = "The portal stays open for 3 minutes for the join checks, without the open-AP warning"
+duration = 180
+reject = 'softap is open|panicked|PANIC'
+arm = false

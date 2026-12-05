@@ -250,8 +250,19 @@ Diagnostic: flex the cable while watching the LEDs; if the symptom tracks moveme
 **The remote bench names a board only from its deployed parts file, so `just bench-flash <part>` fails with `422 … is not attached or not verified` even when the probe reads that board's MAC.**
 A part added to the rustyfarian-bench checkout's `deploy/ansible/parts.toml` reaches the bench only through `pi-provision`; until then `pi-boards` shows the MAC with an empty `NAME`.
 `bench-flash` always sends `--part`, and the bench client refuses `--port` next to `--part`, so the recipe cannot fall back to the port.
-Workaround (2026-11-25, `rgb-clock-dbbd` on `/dev/ttyUSB0`): match the MAC from `pi-boards` against `parts.toml`, then run the bench's `pi-flash --port <port> <absolute image> --wait` on the image `bench-flash` saved under `tmp/bench/`.
+Workaround (2026-11-25, a C3 on `/dev/ttyUSB0`): match the MAC from `pi-boards` against `parts.toml`, then run the bench's `pi-flash --port <port> <absolute image> --wait` on the image `bench-flash` saved under `tmp/bench/`.
 A board "plugged in" that never shows as `/dev/cu.usb*` on the laptop may be on the bench Pi; `pi-boards` (no `--probe`) lists it without a reset.
+
+**The `boot` bench check passes only on an erased board, so it must never be run on a provisioned fleet board.**
+A board with a PSK and a Wi-Fi record fails the first step, and the erase that would make it pass wipes the PSK, the Wi-Fi record and the MQTT password.
+Identify the board before any erase: the MAC is in the flash output, in `bench/<board>/results.jsonl` and in `just board-info` (2026-12-09: the "anonymous" C3 on USB was a provisioned fleet board).
+
+**The remote bench cannot run the portal checks on a board that never got a PSK over USB: it writes no `portal_psk` sector, erases no NVS, presses no BOOT and has no Wi-Fi station.**
+Its flash writes the bootloader, the table and the app partitions and leaves every other data partition alone, so a bench part has a portal PSK only if `just write-portal-psk` ran on it before it went to the bench.
+2026-12-09: the bench's ESP32-C3 (`bench-esp32c3-mini1`) was planned for the esp-hal WPA2 portal checks and had no PSK on file, so the run moved to a board on the laptop's USB.
+Ask the PSK store first, without touching a board: `just portal-check-secrets <clock> <any file>` answers `<clock> is not in …` when no PSK was ever written.
+A "bench part" is on the bench host, not on the desk: a sheet for it uses `bench-boards`, `bench-flash` and `bench-submit`, never a local serial port.
+Prepared and not yet run against the bench: `just bench-flash-hal-fleet`, `just bench-submit-hal-fleet` and the checks `c3-mini1/portal` and `c3-mini1/portal-reentry` (the BOOT press still needs a person at the bench).
 
 ---
 
@@ -288,6 +299,23 @@ Pipe the file through a timestamping `tail -F` to measure boot windows, since `e
 The table therefore never stops a large esp-hal image from overwriting the PSK record, and a PSK write could corrupt such an image.
 Fix: `scripts/check-hal-image-size.sh` (run by `just flash-hal`, alone as `just image-check-hal`) refuses an image that would reach `0x3a0000`; espflash's `App/part. size` line shows the default partition size (2026-12-01).
 
+**The esp-hal fleet image reboot-loops on espflash's default partition table with `DDI runtime start failed: no OTA update partition: partition_not_found`.**
+Its DDI runtime needs `otadata` and two OTA slots, and the default table has one `factory` app; the first sign is `read_hardware_facts: found no otadata partition`.
+Fix (2026-12-09): `just flash-hal-fleet` passes `--ota-table` to `scripts/flash-hal.sh`, which writes `partitions.csv`, puts the app into `ota_0` and erases `otadata`.
+Plain `just flash-hal` keeps the default table, because the default image has no OTA.
+
+**The esp-hal portal access point is named one lower than the device id: `Rustyfarian-ABCC` for `rgb-clock-abcd`.**
+ESP-IDF names the access point after the SoftAP MAC (the base MAC with its last byte plus one); the esp-hal tier's `softap_mac()` reads the base MAC itself.
+The device id follows the ESP-IDF rule on both tiers on purpose, so one board keeps one broker account, and only the network name differs.
+Upstream saw the same on 2026-10-30 (`…ABCD` under ESP-IDF, `…ABCC` under esp-hal on one board), so it is a tier difference, not a bug.
+Symptom (2026-12-09): the ring pulses amber and the serial log says `Provisioning AP "Rustyfarian-ABCC" up`, while `just portal-open abcd` looks for `Rustyfarian-ABCD`.
+Fix: `PORTAL_SSID=Rustyfarian-ABCC just portal-open abcd`; the `portal-check-*` recipes take the same variable.
+
+**An esp-hal image booted by an update offers no BOOT re-entry until its slot is marked valid.**
+The re-entry prompt is printed only at boot and only when the running slot is not `PendingVerify`, so a press during the first minutes after a DDI update does nothing.
+Wait for `[ota] image <version> is healthy; the slot is marked valid`, press RESET, then BOOT briefly (2026-12-09, esp-hal 0.4.13 on a C3: `Running slot OTA state: Valid`, then the prompt).
+On esp-hal `GET /status` answers with the portal page, not with a JSON status as on ESP-IDF.
+
 ---
 
 ## Host Script Tests
@@ -296,6 +324,11 @@ Fix: `scripts/check-hal-image-size.sh` (run by `just flash-hal`, alone as `just 
 In `portal-psk-tests.sh` the four-run lock race made the fake `cargo` rebuild the fake encoder while other runs used it, so about one run in eight got a 0-byte sector ("did not produce a 4096-byte sector"), and only intermittently.
 Eight full suite runs never reproduced it; a direct stress loop of 12 concurrent rebuild-and-run pairs did (47 of 360).
 Fix: write the fake to a temporary file beside the target and `mv -f` it into place, so a running process keeps a complete file (2026-12-01).
+
+**macOS `networksetup -setairportnetwork` prints an error for every failed join, so "any output" does not prove that a wrong passphrase was refused.**
+`You cannot join a network when Wi-Fi power is off` and `Could not find network …` mean the access point was never tried; only `Failed to join network …` is a refusal.
+The first version of `scripts/portal-check.sh refusal` counted any output as a pass and would have passed with the laptop's Wi-Fi off (2026-12-09).
+Fix: pass only on `Failed to join`, report everything else as `UNCLEAR` and exit non-zero.
 
 ---
 

@@ -11,6 +11,14 @@
 //! the stored record; a hold of `BOOT_HOLD_MS` erases the record, and both continue
 //! into the portal.
 //! Press BOOT after releasing RESET: holding it through reset enters ROM download mode.
+//!
+//! An image installed by OTA starts pending under the ESP-IDF bootloader's app rollback, so
+//! these dead ends do not hang it: a panic, a failed init, an unusable MQTT config, and an
+//! unprovisioned or PSK-less board all reset, and the bootloader falls back to the previous
+//! slot. A pending image never offers the BOOT window or opens the portal. An image flashed
+//! over USB is not pending and keeps the portal and the no-PSK pulse. The fleet image's DDI
+//! client runs the health policy: it marks a pending image valid after its dwell and rolls it
+//! back at the failure deadline.
 
 #![no_std]
 #![no_main]
@@ -19,11 +27,12 @@
 use clock_app::Hooks;
 use clock_app::{ClockAppConfig, RingPort};
 use clock_pure::portal_psk::{parse_psk_record, RECORD_LEN};
+use clock_pure::SlotKind;
 use core::convert::Infallible;
-#[cfg(feature = "fleet")]
-use core::fmt::Write as _;
-use embassy_executor::Spawner;
+use embassy_executor::{SpawnError, SpawnToken, Spawner};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
+#[cfg(feature = "fleet")]
+use embassy_time::Instant;
 use embassy_time::{Duration, Ticker, Timer};
 use esp_backtrace as _;
 use esp_hal::{
@@ -41,6 +50,14 @@ use rgb::RGB8;
 #[cfg(feature = "fleet")]
 use rustyfarian_esp_hal_network::mqtt::TrustAnchor;
 use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, MqttRunner, QoS};
+use rustyfarian_esp_hal_network::nvs::{NvsHardware, NvsPartition, NvsProtection, SharedFlash};
+#[cfg(feature = "fleet")]
+use rustyfarian_esp_hal_network::ota::ddi::{
+    open_records, DdiHandle, DdiNudge, DdiRunner, DdiRuntime, DdiSettings, DdiToken,
+    DdiTransportConfig, Records,
+};
+#[cfg(feature = "fleet")]
+use rustyfarian_esp_hal_network::ota::Version;
 use rustyfarian_esp_hal_network::provisioning::{
     derive_device_name, gate_reentry, resolve_softap_ssid, DeviceName, PortalConfig,
     PortalDefaults, ProvisioningBuilder, ProvisioningConfig, ProvisioningEvent,
@@ -55,11 +72,26 @@ use static_cell::StaticCell;
 #[cfg(feature = "fleet")]
 mod sntp;
 
-esp_bootloader_esp_idf::esp_app_desc!();
+// The long form of `esp_app_desc!()`: the same arguments as the short form, except that the
+// version is `FIRMWARE_VERSION`, so the app descriptor, the boot line and the portal agree.
+esp_bootloader_esp_idf::esp_app_desc!(
+    FIRMWARE_VERSION,
+    env!("CARGO_PKG_NAME"),
+    esp_bootloader_esp_idf::BUILD_TIME,
+    esp_bootloader_esp_idf::BUILD_DATE,
+    esp_bootloader_esp_idf::ESP_IDF_COMPATIBLE_VERSION,
+    esp_bootloader_esp_idf::MMU_PAGE_SIZE,
+    0,
+    u16::MAX,
+    esp_bootloader_esp_idf::SECURE_VERSION
+);
 
 const LED_COUNT: usize = clock_pure::LED_COUNT;
 const RMT_BUFFER: usize = buffer_size(LED_COUNT);
 
+/// Version this image reports: the package version, or `FIRMWARE_VERSION_OVERRIDE` for
+/// bundles (validated in `build.rs`). The boot line, the portal and the app descriptor show it.
+const FIRMWARE_VERSION: &str = env!("FIRMWARE_VERSION");
 /// Topic carrying the ticks; resolved by `build.rs` (`TICK_TOPIC_OVERRIDE`).
 const TICK_TOPIC: &str = env!("TICK_TOPIC");
 /// Longest string copied into static storage for the MQTT config.
@@ -69,14 +101,24 @@ const MQTT_STR_MAX: usize = 64;
 const FLEET_MQTT_HOST: &str = env!("FLEET_MQTT_HOST");
 #[cfg(feature = "fleet")]
 const FLEET_MQTT_PORT: &str = env!("FLEET_MQTT_PORT");
-/// The fleet root R1 with the trailing NUL the TLS stack needs; `just trust-anchor-check`
-/// pins the file to R1's fingerprint.
+/// The fleet root R1 with the trailing NUL the TLS stack needs; `build.rs` reads it from
+/// `FLEET_ROOT_CERT`, refuses any file but R1 by its pinned fingerprint and stages it in
+/// `OUT_DIR`.
 #[cfg(feature = "fleet")]
-const FLEET_ROOT_R1_PEM: &str = concat!(include_str!("../../../certs/fleet-root-r1.crt"), "\0");
+const FLEET_ROOT_R1_PEM: &str = concat!(
+    include_str!(concat!(env!("OUT_DIR"), "/fleet-root.crt")),
+    "\0"
+);
+/// The DDI server the fleet image polls, with the tenant path; `build.rs` checked the scheme.
+#[cfg(feature = "fleet")]
+const DDI_BASE_URL: &str = env!("DDI_BASE_URL");
+/// The board name the DDI configData reports; the fleet image is C3-only until M4.
+#[cfg(feature = "fleet")]
+const BOARD: &str = "c3-devkit";
 /// Room for `rustyfarian/ota/<device id>/nudge`.
 #[cfg(feature = "fleet")]
 const NUDGE_TOPIC_MAX: usize = 64;
-/// The clock app's hooks: the nudge logger on the fleet image, none otherwise.
+/// The clock app's hooks: the nudge intake of the DDI client on the fleet image, none otherwise.
 #[cfg(feature = "fleet")]
 type AppHooks = FleetHooks;
 #[cfg(not(feature = "fleet"))]
@@ -91,11 +133,6 @@ const AP_CHANNEL: u8 = 1;
 /// MQTT broker port prefilled in the portal when `MQTT_PORT` is not supplied at build time.
 const DEFAULT_MQTT_PORT: &str = "1883";
 
-/// Provisioning store: the NVS partition of espflash's default table (24 KiB).
-/// `espflash flash` does not erase it, so credentials survive a reflash; the hal image
-/// never uses NVS otherwise. See docs/features/esp-hal-clock-v1.md.
-const STORE_OFFSET: u32 = 0x9000;
-const STORE_SIZE: u32 = 0x6000;
 /// Per-device portal PSK sector: the `portal_psk` row of `partitions.csv` (ADR-008).
 /// Written over USB by `just write-portal-psk hal`; the hal image only reads it.
 const PSK_OFFSET: u32 = 0x3a_0000;
@@ -342,19 +379,114 @@ fn on_provisioning_event(event: ProvisioningEvent) {
     log::info!("Provisioning event: {:?}", event);
 }
 
-/// Spins forever. Only for errors that repeat on every boot (bad store geometry),
-/// where a reboot loop would add nothing.
-fn halt() -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
-}
-
-/// Recovery for errors that may be transient: wait, then reboot like the ESP-IDF tier does.
+/// Recovery for errors: wait, then reboot like the ESP-IDF tier does, so a pending image
+/// rolls back and an image flashed over USB retries instead of freezing.
 /// Busy-waits because it must work before and after the scheduler starts.
 fn reboot_after_error() -> ! {
     esp_hal::delay::Delay::new().delay_millis(REBOOT_DELAY_MS);
     esp_hal::system::software_reset()
+}
+
+/// Called by `esp-backtrace` (feature `custom-halt`) after it printed a panic backtrace.
+///
+/// A panicking pending image must reset so the bootloader rolls it back; the default
+/// `loop {}` would keep it pending for good. An image flashed over USB then restarts every
+/// few seconds instead of freezing, like the ESP-IDF tier.
+#[unsafe(no_mangle)]
+pub fn custom_halt() -> ! {
+    reboot_after_error()
+}
+
+// `clock_pure::classify_ota_state` takes the raw otadata values; pin them to this crate.
+const _: () = assert!(
+    esp_bootloader_esp_idf::ota::OtaImageState::New as u32 == 0
+        && esp_bootloader_esp_idf::ota::OtaImageState::PendingVerify as u32 == 1
+);
+
+/// Reads the otadata state of the running slot.
+///
+/// The state is that of the otadata entry with the highest sequence, which describes the
+/// running slot only when that slot is the one that booted. When a newly selected image
+/// fails to load, the bootloader has already marked it pending and fell back to the previous
+/// one, so a selected slot that differs from the booted one (or a booted slot that cannot be
+/// determined) counts as not pending: the fallback image is the good one.
+///
+/// A plain function, so the partition-table buffer is on the stack only for the call.
+/// Every error counts as not pending and logs at `debug` only: an image flashed over USB
+/// on espflash's default table has no otadata or fewer than two OTA slots, and a blank or
+/// torn otadata cannot be told apart from a slot that was never activated.
+#[inline(never)]
+fn running_slot_kind(flash: &mut FlashStorage<'_>) -> SlotKind {
+    use esp_bootloader_esp_idf::{
+        ota_updater::OtaUpdater,
+        partitions::{read_partition_table, PartitionType, PARTITION_TABLE_MAX_LEN},
+    };
+    let mut buf = [0u8; PARTITION_TABLE_MAX_LEN];
+    let booted = match read_partition_table(flash, &mut buf).map(|pt| pt.booted_partition()) {
+        Ok(Ok(Some(entry))) => match entry.partition_type() {
+            PartitionType::App(subtype) => Some(subtype),
+            _ => None,
+        },
+        _ => None,
+    };
+    let read = OtaUpdater::new(flash, &mut buf).and_then(|mut updater| {
+        let selected = updater.selected_partition()?;
+        Ok((selected, updater.current_ota_state()?))
+    });
+    let (selected, state) = match read {
+        Ok(read) => read,
+        Err(e) => {
+            log::debug!(
+                "Running slot state not read ({:?}); treating the image as not pending",
+                e
+            );
+            return SlotKind::NotPending;
+        }
+    };
+    if booted != Some(selected) {
+        log::info!(
+            "Selected slot {:?} is not the running one ({:?}); treating the image as not pending",
+            selected,
+            booted
+        );
+        return SlotKind::NotPending;
+    }
+    log::info!("Running slot OTA state: {:?}", state);
+    let kind = clock_pure::classify_ota_state(state as u32);
+    if kind == SlotKind::NoRollbackBootloader {
+        log::info!(
+            "The running slot reads {:?}: the bootloader has no app rollback; a reset would not roll this image back",
+            state
+        );
+    }
+    kind
+}
+
+/// Resets a pending image so the bootloader rolls it back; returns when the image is not
+/// pending.
+///
+/// A plain reset on purpose, with no otadata write: a slot that reads `PendingVerify` was
+/// marked by a rollback bootloader, which aborts it on the next boot and boots the
+/// previous slot.
+fn roll_back_if_pending(pending: bool, why: &str) {
+    if pending {
+        log::error!(
+            "The running image is pending verification and {why}; resetting so the bootloader rolls it back"
+        );
+        reboot_after_error();
+    }
+}
+
+/// Spawns a task, or reboots when the executor refuses it: a task that cannot start leaves
+/// the clock half-built, and a retry (or the rollback of a pending image) is the recovery.
+fn spawn_or_reboot<S>(spawner: &Spawner, name: &str, token: Result<SpawnToken<S>, SpawnError>) {
+    match token {
+        Ok(token) => spawner.spawn(token),
+        Err(e) => {
+            log::error!("Cannot spawn the {} task: {:?}", name, e);
+            reboot_after_error();
+        }
+    }
 }
 
 /// Word-aligned, so `read_nor` reads straight into it without a sector-sized stack copy.
@@ -363,8 +495,9 @@ struct PskBuf([u8; RECORD_LEN]);
 
 /// Reads and validates the portal PSK record from flash.
 ///
-/// Runs before the store takes `flash`. The buffer lives in `buf`, which is never
-/// formatted; no log line carries key bytes. `None` means the portal stays closed.
+/// Runs on the storage inside the shared flash handle (`SharedFlash::with`). The buffer lives
+/// in `buf`, which is never formatted; no log line carries key bytes. `None` means the portal
+/// stays closed.
 fn read_portal_psk(flash: &mut FlashStorage<'_>, buf: &'static mut PskBuf) -> Option<&'static str> {
     if let Err(e) = flash.read_nor(PSK_OFFSET, &mut buf.0) {
         log::error!("Portal PSK read failed: {:?}", e);
@@ -442,30 +575,68 @@ async fn main(spawner: Spawner) {
 
     log::info!(
         "rustyfarian-esp-hal-rgb-clock {} (esp-hal, ESP32-C3, WS2812 DIN GPIO4, {} LEDs)",
-        env!("CARGO_PKG_VERSION"),
+        FIRMWARE_VERSION,
         LED_COUNT
     );
+    if FIRMWARE_VERSION != env!("CARGO_PKG_VERSION") {
+        log::warn!(
+            "Firmware version override in effect: reporting {} (package {})",
+            FIRMWARE_VERSION,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
 
-    let mut flash = FlashStorage::new(peripherals.FLASH);
-    // Read before the store takes `flash`. Without a PSK there is no portal: the BOOT
-    // prompt is skipped and the re-entry gate answers `None`.
+    // The firmware's one flash handle, shared by the NVS partition below.
+    let flash = match SharedFlash::new(peripherals.FLASH) {
+        Ok(flash) => flash,
+        Err(e) => {
+            log::error!("Shared flash handle failed: {}", e);
+            reboot_after_error();
+        }
+    };
+    // Two read-only reads on the storage inside the shared handle, the one the fleet image's
+    // `flash-size-fallback` repairs; a `FlashStorage` opened here would read capacity 0 on a
+    // board with an unknown flash ID. Interrupts are masked for the call, which is harmless
+    // before the scheduler starts. Without a PSK there is no portal: the BOOT prompt is skipped
+    // and the re-entry gate answers `None`.
     static PSK_BUF: StaticCell<PskBuf> = StaticCell::new();
-    let psk = read_portal_psk(&mut flash, PSK_BUF.init(PskBuf([0; RECORD_LEN])));
+    let psk_buf = PSK_BUF.init(PskBuf([0; RECORD_LEN]));
+    let Some((psk, slot)) = flash.with(|storage| {
+        let psk = read_portal_psk(storage, psk_buf);
+        let slot = running_slot_kind(storage);
+        (psk, slot)
+    }) else {
+        log::error!("Shared flash handle is lent out at boot");
+        reboot_after_error();
+    };
     if psk.is_none() {
         log::error!(
             "No portal PSK: the portal stays closed; run `just write-portal-psk hal` over USB"
         );
     }
-    let mut store = match ProvisioningStore::open(flash, STORE_OFFSET, STORE_SIZE) {
+    let pending = slot == SlotKind::Pending;
+    let reentry = clock_pure::reentry_allowed(slot, psk.is_some());
+    // The one NVS open of the boot, after the heap exists and before anything else touches
+    // the store. A refusal is fatal and never erased by the firmware. A board that ran this image
+    // before 0.10.0 holds its old provisioning record inside `nvs`, which upstream probably
+    // refuses as foreign (untested): erase `nvs` once on such a board, then provision again.
+    let nvs = match NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext) {
+        Ok(nvs) => nvs,
+        Err(e) => {
+            log::error!("Failed to open the NVS partition: {}", e);
+            reboot_after_error();
+        }
+    };
+    let mut store = match ProvisioningStore::open(&nvs) {
         Ok(s) => s,
         Err(e) => {
             log::error!("Failed to open the provisioning store: {:?}", e);
-            halt();
+            reboot_after_error();
         }
     };
     // The hook runs before the store is read, so a re-entry answer never loads the record.
     // `load` alone: the config is ~1.3 KiB, so it is moved, never cloned.
-    if psk.is_some() {
+    if reentry {
         log::info!(
             "Re-entry: press BOOT within {} ms to reopen the portal (hold {} ms to factory-reset)",
             BOOT_WINDOW_MS,
@@ -474,7 +645,7 @@ async fn main(spawner: Spawner) {
     }
     let gate = match gate_reentry(
         || {
-            if psk.is_some() {
+            if reentry {
                 boot_button_reentry(peripherals.GPIO9)
             } else {
                 ReentryRequest::None
@@ -520,28 +691,54 @@ async fn main(spawner: Spawner) {
         }
     };
 
-    let rmt = Rmt::new(peripherals.RMT, Rate::from_mhz(80)).expect("RMT init");
+    let rmt = match Rmt::new(peripherals.RMT, Rate::from_mhz(80)) {
+        Ok(rmt) => rmt,
+        Err(e) => {
+            log::error!("RMT init failed: {:?}", e);
+            reboot_after_error();
+        }
+    };
     let tx_config = TxChannelConfig::default()
         .with_clk_divider(RMT_CLK_DIV)
         .with_idle_output_level(Level::Low)
         .with_idle_output(true)
         .with_carrier_modulation(false);
-    let channel = rmt
-        .channel0
-        .configure_tx(&tx_config)
-        .expect("RMT TX channel")
-        .with_pin(peripherals.GPIO4);
+    let channel = match rmt.channel0.configure_tx(&tx_config) {
+        Ok(channel) => channel.with_pin(peripherals.GPIO4),
+        Err(e) => {
+            log::error!("RMT TX channel failed: {:?}", e);
+            reboot_after_error();
+        }
+    };
     let ring: Ring = Ws2812RmtBlocking::new(channel);
 
     // The scheduler starts once per boot, here, after the BOOT window and the store load;
     // the Wi-Fi and portal entry points below are the `scheduler_running` variants (ADR 021).
     let timg0 = TimerGroup::new(peripherals.TIMG0);
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
-    spawner.spawn(ring_task(ring).expect("ring task"));
+    // The health dwell and deadline are counted from here.
+    #[cfg(feature = "fleet")]
+    let boot = Instant::now();
+    spawn_or_reboot(&spawner, "ring", ring_task(ring));
 
     match provisioned {
         Some(cfg) => {
             log::info!("Provisioned (wifi_mqtt) — booting clock");
+            // Fleet image: the runtime refuses a missing token or a bad setting before anything
+            // touches the radio, and the record store notes the boot slot early so the note
+            // survives a crash in the Wi-Fi bring-up (a rollback is then still reported).
+            #[cfg(feature = "fleet")]
+            let Some(runtime) = fleet_ddi(&cfg) else {
+                park_or_roll_back(pending, "has no usable DDI runtime").await
+            };
+            #[cfg(feature = "fleet")]
+            let records = match open_records(&nvs) {
+                Ok(records) => records,
+                Err(e) => {
+                    log::error!("The OTA record store cannot be opened: {e}");
+                    park_or_roll_back(pending, "cannot open its OTA records").await
+                }
+            };
             let wifi_config = WiFiConfig::new(cfg.wifi_ssid(), cfg.wifi_password())
                 .with_power_save(WifiPowerSave::MinModem)
                 .with_wifi_scheduler_running(peripherals.WIFI);
@@ -552,16 +749,29 @@ async fn main(spawner: Spawner) {
                     reboot_after_error();
                 }
             };
-            run_station(spawner, handle, &cfg).await;
+            run_station(
+                spawner,
+                handle,
+                &cfg,
+                pending,
+                #[cfg(feature = "fleet")]
+                runtime,
+                #[cfg(feature = "fleet")]
+                records,
+                #[cfg(feature = "fleet")]
+                boot,
+            )
+            .await;
         }
         None => match psk {
             Some(psk) => {
+                roll_back_if_pending(pending, "needs the portal, which has no deadline");
                 RING_MODE.signal(RingMode::Pairing);
-                run_portal(spawner, peripherals.WIFI, store, psk).await;
+                run_portal(spawner, peripherals.WIFI, &nvs, psk).await;
             }
             None => {
                 RING_MODE.signal(RingMode::NoPsk);
-                park().await
+                park_or_roll_back(pending, "has no portal PSK and no provisioning").await
             }
         },
     }
@@ -570,6 +780,13 @@ async fn main(spawner: Spawner) {
 /// Parks the task forever; the ring keeps whatever `ring_task` shows.
 async fn park() -> ! {
     core::future::pending().await
+}
+
+/// Parks like [`park`], except that a pending image resets so the bootloader rolls it
+/// back (see [`roll_back_if_pending`]); `why` names the dead end for the log.
+async fn park_or_roll_back(pending: bool, why: &str) -> ! {
+    roll_back_if_pending(pending, why);
+    park().await
 }
 
 /// Builds the MQTT config from static copies of the provisioned strings.
@@ -659,12 +876,82 @@ fn mqtt_config(cfg: &ProvisioningConfig) -> Option<MqttConfig<'static>> {
     Some(MqttConfig::new(FLEET_MQTT_HOST, port, client_id).with_auth(client_id, password))
 }
 
+/// Fleet image: the DDI runtime, built from the stored token and the compiled-in server and
+/// anchor before anything touches the radio or the record store.
+///
+/// The text of a refusal never carries the token. `None` means the image cannot update and
+/// must never mark itself valid: the caller parks or rolls back.
+#[cfg(feature = "fleet")]
+fn fleet_ddi(cfg: &ProvisioningConfig) -> Option<DdiRuntime> {
+    static DEVICE: StaticCell<heapless::String<DEVICE_NAME_MAX_LEN>> = StaticCell::new();
+
+    let running = match Version::parse(FIRMWARE_VERSION) {
+        Ok(version) => version,
+        Err(e) => {
+            log::error!("Firmware version {FIRMWARE_VERSION:?} does not parse: {e}");
+            return None;
+        }
+    };
+    let settings = match DdiSettings::new(running, BOARD) {
+        Ok(settings) => settings,
+        Err(e) => {
+            log::error!("DDI settings refused: {e}");
+            return None;
+        }
+    };
+    let token = match cfg.ddi_token() {
+        Ok(Some(text)) => match DdiToken::parse(text) {
+            Ok(token) => token,
+            Err(_) => {
+                log::error!("The stored DDI token is invalid; provision the device again");
+                return None;
+            }
+        },
+        Ok(None) => {
+            log::error!("No DDI token stored; provision the device again");
+            return None;
+        }
+        Err(_) => {
+            log::error!("The stored DDI token is invalid; provision the device again");
+            return None;
+        }
+    };
+    let anchor = match TrustAnchor::from_pem(FLEET_ROOT_R1_PEM.as_bytes()) {
+        Ok(anchor) => anchor,
+        Err(e) => {
+            log::error!("Fleet root R1 refused as the trust anchor: {e}");
+            return None;
+        }
+    };
+    // The stored name, as the ESP-IDF tier uses it: the portal's DDI rule made it a device id equal
+    // to the MQTT user name, and the server knows the token under it.
+    let Some(device) = static_str(&DEVICE, cfg.device_name()) else {
+        log::error!("Stored device name does not fit {DEVICE_NAME_MAX_LEN} bytes");
+        return None;
+    };
+    let transport = DdiTransportConfig::new(DDI_BASE_URL, device, token).with_trust_anchor(anchor);
+    match DdiRuntime::new(settings, transport, restart_device) {
+        Ok(runtime) => Some(runtime),
+        Err(e) => {
+            log::error!("DDI runtime refused: {e}");
+            None
+        }
+    }
+}
+
+/// The restart callback of the DDI runtime: after a new image is selected, after a rollback and
+/// at the health deadline. The one place the DDI client resets the device.
+#[cfg(feature = "fleet")]
+fn restart_device() {
+    esp_hal::system::software_reset();
+}
+
 /// Fleet image: the R1 anchor (`mqtts://` only, never a fallback) and the nudge subscription.
 ///
 /// Upstream makes no connect until the wall clock is set (`clock_gate_open` in the runner),
 /// so the session can be built at once. `None` when the anchor or the topic is unusable.
 #[cfg(feature = "fleet")]
-fn fleet_session(builder: MqttBuilder) -> Option<(MqttBuilder, AppHooks)> {
+fn fleet_session(builder: MqttBuilder, runtime: &DdiRuntime) -> Option<(MqttBuilder, AppHooks)> {
     static NUDGE: StaticCell<heapless::String<NUDGE_TOPIC_MAX>> = StaticCell::new();
 
     let anchor = match TrustAnchor::from_pem(FLEET_ROOT_R1_PEM.as_bytes()) {
@@ -674,35 +961,80 @@ fn fleet_session(builder: MqttBuilder) -> Option<(MqttBuilder, AppHooks)> {
             return None;
         }
     };
-    let mut topic = heapless::String::<NUDGE_TOPIC_MAX>::new();
-    let id = device_id();
-    if write!(topic, "rustyfarian/ota/{id}/nudge").is_err() {
+    let Some(topic) = static_str(&NUDGE, runtime.nudge_topic()) else {
         log::error!("Nudge topic does not fit {NUDGE_TOPIC_MAX} bytes");
         return None;
-    }
-    let topic = NUDGE.init(topic).as_str();
+    };
     log::info!("Subscribing to nudge topic {topic:?}");
     let builder = builder
         .subscribe(topic, QoS::AtMostOnce)
         .with_trust_anchor(anchor);
-    Some((builder, FleetHooks { nudge_topic: topic }))
+    Some((
+        builder,
+        FleetHooks {
+            nudge: runtime.nudge(),
+        },
+    ))
 }
 
-/// Fleet image hooks: this image has no DDI client, so a nudge is only logged.
+/// Fleet image hooks: a message on the nudge topic wakes the DDI worker; its payload is never read.
 #[cfg(feature = "fleet")]
 struct FleetHooks {
-    nudge_topic: &'static str,
+    nudge: DdiNudge,
 }
 
 #[cfg(feature = "fleet")]
 impl Hooks for FleetHooks {
     fn other_message(&mut self, topic: &str, _payload: &[u8]) -> bool {
-        if topic != self.nudge_topic {
+        if !self.nudge.on_message(topic) {
             return false;
         }
-        log::info!("nudge received; this image has no DDI client");
+        log::info!("nudge received");
         true
     }
+}
+
+/// Fleet image: starts the DDI runtime and the health policy on their own tasks, because the
+/// clock app never returns. The policy marks the image valid after its dwell and rolls back at
+/// its failure deadline, and acts on a pending slot only.
+#[cfg(feature = "fleet")]
+fn start_ddi(
+    spawner: &Spawner,
+    runtime: DdiRuntime,
+    records: Records,
+    stack: embassy_net::Stack<'static>,
+    boot: Instant,
+    mqtt: rustyfarian_esp_hal_network::mqtt::MqttHandle,
+) {
+    let (handle, runner) = match runtime.start(records, stack) {
+        Ok(pair) => pair,
+        Err(e) => {
+            log::error!("DDI runtime start failed: {e}");
+            reboot_after_error();
+        }
+    };
+    spawn_or_reboot(spawner, "ddi", ddi_task(runner));
+    spawn_or_reboot(spawner, "health", health_task(handle, boot, mqtt));
+}
+
+#[cfg(feature = "fleet")]
+#[embassy_executor::task]
+async fn ddi_task(runner: DdiRunner) -> ! {
+    runner.run().await
+}
+
+/// Healthy means the link is up and the MQTT session is connected.
+#[cfg(feature = "fleet")]
+#[embassy_executor::task]
+async fn health_task(
+    handle: DdiHandle,
+    boot: Instant,
+    mqtt: rustyfarian_esp_hal_network::mqtt::MqttHandle,
+) {
+    let verdict = handle
+        .run_health_policy(boot, || LINK.is_ready() && mqtt.is_connected())
+        .await;
+    log::info!("Health policy settled: {verdict:?}");
 }
 
 /// Default image: plain MQTT as configured, no extra hooks.
@@ -715,14 +1047,22 @@ fn fleet_session(builder: MqttBuilder) -> Option<(MqttBuilder, AppHooks)> {
 ///
 /// The ring already shows the rainbow (`ring_task`'s default), which also stays when the
 /// broker config is unusable.
-async fn run_station(spawner: Spawner, handle: AsyncWifiHandle, cfg: &ProvisioningConfig) {
+async fn run_station(
+    spawner: Spawner,
+    handle: AsyncWifiHandle,
+    cfg: &ProvisioningConfig,
+    pending: bool,
+    #[cfg(feature = "fleet")] runtime: DdiRuntime,
+    #[cfg(feature = "fleet")] records: Records,
+    #[cfg(feature = "fleet")] boot: Instant,
+) {
     let AsyncWifiHandle {
         controller,
         stack,
         runner,
     } = handle;
-    spawner.spawn(net_task(runner).expect("net task"));
-    spawner.spawn(link_task(&LINK, controller, stack).expect("link task"));
+    spawn_or_reboot(&spawner, "net", net_task(runner));
+    spawn_or_reboot(&spawner, "link", link_task(&LINK, controller, stack));
 
     log::info!(
         "Free heap after Wi-Fi bring-up: {} of {} bytes",
@@ -731,24 +1071,30 @@ async fn run_station(spawner: Spawner, handle: AsyncWifiHandle, cfg: &Provisioni
     );
 
     let Some(config) = mqtt_config(cfg) else {
-        park().await
+        park_or_roll_back(pending, "has an unusable MQTT config").await
     };
     let builder = MqttBuilder::new(config).subscribe(TICK_TOPIC, QoS::AtLeastOnce);
-    let Some((builder, hooks)) = fleet_session(builder) else {
-        park().await
+    #[cfg(feature = "fleet")]
+    let session = fleet_session(builder, &runtime);
+    #[cfg(not(feature = "fleet"))]
+    let session = fleet_session(builder);
+    let Some((builder, hooks)) = session else {
+        park_or_roll_back(pending, "has no usable fleet session").await
     };
     let (mqtt, mqtt_runner) = match builder.build(stack) {
         Ok(pair) => pair,
         Err(e) => {
             log::error!("MQTT build failed: {}", e);
-            park().await
+            park_or_roll_back(pending, "cannot build its MQTT client").await
         }
     };
-    spawner.spawn(mqtt_task(mqtt_runner).expect("mqtt task"));
+    spawn_or_reboot(&spawner, "mqtt", mqtt_task(mqtt_runner));
     #[cfg(feature = "fleet")]
-    spawner.spawn(sntp::sntp_task(stack, &LINK).expect("sntp task"));
+    spawn_or_reboot(&spawner, "sntp", sntp::sntp_task(stack, &LINK));
     #[cfg(feature = "fleet")]
-    spawner.spawn(heap_watch_task(mqtt).expect("heap watch task"));
+    spawn_or_reboot(&spawner, "heap watch", heap_watch_task(mqtt));
+    #[cfg(feature = "fleet")]
+    start_ddi(&spawner, runtime, records, stack, boot, mqtt);
     log::info!("Subscribed to tick topic {:?}", TICK_TOPIC);
 
     let mode = clock_pure::parse_hands(HANDS_RAW).unwrap_or_default();
@@ -763,12 +1109,7 @@ async fn run_station(spawner: Spawner, handle: AsyncWifiHandle, cfg: &Provisioni
 }
 
 /// Portal path: serve the captive portal until the session ends, then reboot.
-async fn run_portal(
-    spawner: Spawner,
-    wifi: WIFI<'static>,
-    store: ProvisioningStore<FlashStorage<'static>>,
-    psk: &str,
-) {
+async fn run_portal(spawner: Spawner, wifi: WIFI<'static>, nvs: &NvsPartition, psk: &str) {
     // WPA2 AP with the per-device PSK (ADR-008). Never format `PortalConfig` or
     // `PortalPlan` with `{:?}`: upstream derives `Debug` on them and the output would
     // carry the PSK.
@@ -779,7 +1120,7 @@ async fn run_portal(
         ap_password: Some(psk),
         channel: AP_CHANNEL,
         device_name: DeviceName::Fixed(device_id.as_str()),
-        firmware_version: env!("CARGO_PKG_VERSION"),
+        firmware_version: FIRMWARE_VERSION,
         profile: SchemaProfile::WifiMqttDevice,
         defaults: PortalDefaults {
             wifi_ssid: PREFILL_WIFI_SSID,
@@ -789,10 +1130,12 @@ async fn run_portal(
             ..PortalDefaults::default()
         },
     };
-    let session = match ProvisioningBuilder::new(portal_config)
-        .on_event(on_provisioning_event)
-        .start_scheduler_running(spawner, wifi, store, Rng::new())
-    {
+    let builder = ProvisioningBuilder::new(portal_config).on_event(on_provisioning_event);
+    // The fleet image provisions for its DDI client: the portal asks for the target token.
+    #[cfg(feature = "fleet")]
+    let builder =
+        builder.with_identity(rustyfarian_esp_hal_network::provisioning::IdentityRule::Ddi);
+    let session = match builder.start_scheduler_running(spawner, wifi, nvs, Rng::new()) {
         Ok(s) => s,
         Err(e) => {
             log::error!("Provisioning start failed: {:?}", e);
@@ -829,7 +1172,7 @@ async fn run_portal(
             log::info!("Provisioning committed — restarting into normal boot");
         }
         ProvisioningOutcome::FactoryResetRequested => {
-            // The store moved into the session, so it cannot be erased from here.
+            // The session offers no erase, so nothing is erased from here.
             log::warn!("Factory reset requested but the hal session offers no erase — restarting");
         }
         _ => log::warn!("Provisioning ended without a commit — restarting"),

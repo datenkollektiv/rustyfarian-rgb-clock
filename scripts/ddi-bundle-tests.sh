@@ -6,7 +6,9 @@ set -euo pipefail
 # it must refuse a bad version label, an image of the wrong chip, a truncated or
 # oversized image, and it must never leave a refused bundle on disk. These cases pin
 # that down with a fake `espflash` on PATH whose `save-image` writes whatever image
-# $FAKE_IMAGE names, and a prebuilt-ELF stand-in so nothing is compiled.
+# $FAKE_IMAGE names, and a prebuilt-ELF stand-in so nothing is compiled. A fake `just`
+# on PATH fails any run that reaches the build (the hal tier builds through `just`), so
+# a refusal that should happen before the build cannot slip through as a passing case.
 #
 # Quiet on success — one summary line, since this runs on every `just verify`.
 # Pass -v (or set VERBOSE=1) to list each case.
@@ -26,15 +28,17 @@ work="$ROOT_DIR/tmp/ddi-bundle-tests"
 rm -rf "$work"
 mkdir -p "$work/bin" "$work/out"
 
-# save-image --chip <mcu> <elf> <bin>: the image is a 32-byte header-shaped file.
+# save-image [flags...] --chip <mcu> <elf> <bin>: the image is a 32-byte header-shaped file.
 # Byte 0 is the magic, bytes 12..13 the little-endian chip id (5 = C3, 13 = C6).
+# The output path is the last argument, whatever flags come before it.
 cat > "$work/bin/espflash" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" != "save-image" ]; then
     printf 'fake espflash: unexpected subcommand %s\n' "$*" >&2
     exit 99
 fi
-bin="${5:?fake espflash: missing output path}"
+for bin; do :; done
+bin="${bin:?fake espflash: missing output path}"
 header() { # <magic octal> <chip id octal>
     printf "\\$1" > "$bin"
     head -c 11 /dev/zero >> "$bin"
@@ -52,6 +56,32 @@ case "${FAKE_IMAGE:-c6}" in
 esac
 EOF
 chmod +x "$work/bin/espflash"
+
+# Any call to `just` is a test failure: the cases that reach the build step set no
+# DDI_BUNDLE_ELF, and this stand-in fails them instead of building. It echoes its arguments,
+# so a case can pin the `--set hal_dir` the script passes. With FAKE_JUST=build it stands in
+# for build-hal-fleet: it writes a stand-in ELF into the hal_dir it was given, and nothing is compiled.
+cat > "$work/bin/just" <<'EOF'
+#!/usr/bin/env bash
+printf 'fake just: %s\n' "$*" >&2
+if [ "${FAKE_JUST:-}" != "build" ]; then
+    printf 'fake just: the ddi-bundle tests must not build\n' >&2
+    exit 98
+fi
+dir=""
+prev=""
+for arg; do
+    if [ "$prev" = "hal_dir" ]; then dir="$arg"; fi
+    prev="$arg"
+done
+case "${!#}" in
+    c3) triple=riscv32imc-unknown-none-elf ;;
+    *)  printf 'fake just: no stand-in for chip %s\n' "${!#}" >&2; exit 97 ;;
+esac
+mkdir -p "$dir/$triple/release"
+printf 'stand-in ELF\n' > "$dir/$triple/release/rustyfarian-esp-hal-rgb-clock"
+EOF
+chmod +x "$work/bin/just"
 
 elf="$work/prebuilt.elf"
 : > "$elf"
@@ -94,7 +124,7 @@ run_case() {
     fi
     set +e
     # The script's own knobs are cleared, so the developer's shell cannot leak into a case.
-    output="$(env -u DDI_VARIANT -u CHECK_IMAGE_BIN -u TICK_TOPIC_OVERRIDE -u DDI_BUNDLE_LOCK_TIMEOUT \
+    output="$(env -u DDI_VARIANT -u CHECK_IMAGE_BIN -u TICK_TOPIC_OVERRIDE -u DDI_BUNDLE_LOCK_TIMEOUT -u HAL_TARGET_DIR -u FAKE_JUST \
         PATH="$work/bin:$PATH" DDI_BUNDLE_ELF="$elf" DDI_BUNDLE_OUT="$work/out" DDI_BUNDLE_LOCK="$lock" \
         ${envs[@]+"${envs[@]}"} "$SUT" "$@" 2>&1)"
     status=$?
@@ -121,7 +151,7 @@ run_case() {
             [ "$(cat "$bin.version")" = "$2" ] || ok=no
             case "$1" in
                 idf_c6_*) [ "$(cat "$bin.chip")" = "esp32c6" ] || ok=no ;;
-                idf_c3_*) [ "$(cat "$bin.chip")" = "esp32c3" ] || ok=no ;;
+                idf_c3_*|hal_c3_*) [ "$(cat "$bin.chip")" = "esp32c3" ] || ok=no ;;
             esac
         fi
     fi
@@ -216,6 +246,48 @@ run_case "a non-numeric lock timeout is refused" \
 
 run_case "unknown chip in the example name is refused" \
     1 'Unknown chip "s3"' "-" FAKE_IMAGE=c6 -- idf_s3_rgb_clock 0.3.1
+
+# The hal tier: the same bundle checks, with the ELF from the esp-hal build (here DDI_BUNDLE_ELF).
+run_case "hal C3 image yields the four bundle files" \
+    0 "Chip:" "hal_c3_rgb_clock-v0.4.4" FAKE_IMAGE=c3 -- hal_c3_rgb_clock 0.4.4
+
+run_case "C6 image for a hal C3 bundle is refused and leaves no bundle" \
+    1 "image chip id at offset 12 is 13, expected 5 for esp32c3" "-stale" FAKE_IMAGE=c6 -- hal_c3_rgb_clock 0.4.4
+
+run_case "oversized hal image is refused and leaves no bundle" \
+    1 "image does not fit the OTA slots" "-stale" FAKE_IMAGE=big -- hal_c3_rgb_clock 0.4.4
+
+# Refused before the build: DDI_BUNDLE_ELF is emptied so the build step would run, and the fake just fails the case.
+run_case "hal unhealthy variant is refused before any build and leaves no bundle" \
+    1 "DDI_VARIANT=unhealthy is not available for the hal tier" "-" FAKE_IMAGE=c3 DDI_VARIANT=unhealthy DDI_BUNDLE_ELF= -- hal_c3_rgb_clock 0.4.4
+
+run_case "hal chip c6 is refused before any build and leaves no bundle" \
+    1 "The esp-hal clock has no C6 arm yet" "-" FAKE_IMAGE=c6 DDI_BUNDLE_ELF= -- hal_c6_rgb_clock 0.4.4
+
+run_case "unknown tier is refused before any build and leaves no bundle" \
+    1 'example must start with idf_ or hal_, got "foo"' "-" FAKE_IMAGE=c3 DDI_BUNDLE_ELF= -- foo_c3_rgb_clock 0.4.4
+
+run_case "a bare hal example gets the tier message, not an unknown chip" \
+    1 'the esp-hal example must be hal_<chip>_rgb_clock, got "hal"' "-" FAKE_IMAGE=c3 DDI_BUNDLE_ELF= -- hal 0.4.4
+
+run_case "hal example without the rgb_clock name is refused" \
+    1 'the esp-hal example must be hal_<chip>_rgb_clock, got "hal_c3"' "-" FAKE_IMAGE=c3 DDI_BUNDLE_ELF= -- hal_c3 0.4.4
+
+run_case "hal example with a suffix after rgb_clock is refused" \
+    1 'the esp-hal example must be hal_<chip>_rgb_clock, got "hal_c3_foo"' "-" FAKE_IMAGE=c3 DDI_BUNDLE_ELF= -- hal_c3_foo 0.4.4
+
+# The build step writes its ELF into HAL_TARGET_DIR, and the script must remove the old one first.
+# The default fake just fails, so the build is reached and stopped, and the stale ELF must be gone.
+stale_hal_elf="$work/hal-dir/riscv32imc-unknown-none-elf/release/rustyfarian-esp-hal-rgb-clock"
+mkdir -p "$(dirname "$stale_hal_elf")"
+printf 'stale ELF\n' > "$stale_hal_elf"
+run_case "a stale hal ELF is removed before the build" \
+    98 "the ddi-bundle tests must not build" "-" FAKE_IMAGE=c3 HAL_TARGET_DIR="$work/hal-dir" DDI_BUNDLE_ELF= -- hal_c3_rgb_clock 0.4.4
+check "the stale hal ELF is gone" test ! -e "$stale_hal_elf"
+
+# With the stand-in build, the script must pass its hal_dir to just and read the ELF back from it.
+run_case "hal build lands in HAL_TARGET_DIR and the bundle is made from it" \
+    0 "--set hal_dir $work/hal-dir build-hal-fleet c3" "hal_c3_rgb_clock-v0.4.4" FAKE_IMAGE=c3 FAKE_JUST=build HAL_TARGET_DIR="$work/hal-dir" DDI_BUNDLE_ELF= -- hal_c3_rgb_clock 0.4.4
 
 if [ "$failures" -ne 0 ]; then
     printf 'ddi-bundle-tests: %d of %d cases FAILED\n' "$failures" "$total" >&2

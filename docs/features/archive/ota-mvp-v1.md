@@ -585,7 +585,7 @@ Logs are in `tmp/c3-onboard-*.txt` and `tmp/c3-ota-status-log.txt`, not committe
 
 11. [x] Validate the rustyfarian-network 0.5.1 release candidate with the full runbook from a fresh baseline.
    - The release candidate is `2a3ac3f` on upstream `main`: OTA consumer runtime, decision core, MQTT auto-reconnect fix.
-   - Done 2026-10-08 on a second ESP32-C3 (MAC `84:fc:e6:00:db:bc`), version ladder from `BASE=0.3.6`:
+   - Done 2026-10-08 on a second ESP32-C3, version ladder from `BASE=0.3.6`:
      - Core steps 1-7 including 6b passed:
        - `applied { 0.3.7 }`, `up_to_date`, `command_invalid`, `applied { 0.3.8 }`.
        - `rolled_back { operator, attempt_id: 3, epoch: 3536509772 }`, `previously_rolled_back`.

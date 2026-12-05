@@ -27,6 +27,9 @@ bench/bench.local.toml
 # Agent toolbox staging and archive (skill records)
 /var/
 
+# The fleet root R1, supplied at build time (FLEET_ROOT_CERT); the build pins its fingerprint.
+/certs/
+
 # Local SOPS and MCP configuration
 .sops.yaml
 .mcp.json
