@@ -22,7 +22,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
 . "$SCRIPT_DIR/lib.sh"
-eval "$("$SCRIPT_DIR/chip-env.sh" "$example")"
+chip_env="$("$SCRIPT_DIR/chip-env.sh" "$example" --idf-only)" || exit 1
+eval "$chip_env"
 
 target_dir="${CARGO_TARGET_DIR:-target}"
 

@@ -46,11 +46,11 @@ Requested by the fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); builds
 
 - [ ] Can a partition sit above 2 MB while `CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y` stays?
   The `portal_psk` row sits at `0x3a0000`; this stays open until the user's hardware Step 0 confirms the 4 MB header and the partition table on one C3 and one C6.
-  C3 evidence (rgb-clock-dbbd, 2026-12-04): the bootloader reports `SPI Flash Size : 4MB`, lists `portal_psk` at `0x3a0000`, and the firmware read the PSK there and opened the WPA2 portal; the C6 is still open.
+  C3 evidence (2026-12-04): the bootloader reports `SPI Flash Size : 4MB`, lists `portal_psk` at `0x3a0000`, and the firmware read the PSK there and opened the WPA2 portal; the C6 is still open.
 - [x] How does the PSK recipe hand the PSK to the operator without echoing it?
   Answer: SOPS in `shared-secrets/portal-psk.yaml`, written with `sops set --value-stdin` under the board's lowercase full MAC and `ap_password` (the entry also records the short device id as `device_id` for the label); the PSK never goes into argv, and the clipboard is not a sink.
 - [ ] Minimum free heap with mqtts up during a DDI download, on the C3 and the C6?
-  C3 (rgb-clock-dbbd, 2026-12-05): 37 KiB minimum across the https download with the mqtts session up (83 KiB free after it); 62 KiB minimum in steady state with both sessions; the C6 is still open.
+  C3 (2026-12-05): 37 KiB minimum across the https download with the mqtts session up (83 KiB free after it); 62 KiB minimum in steady state with both sessions; the C6 is still open.
 - [x] Which TLS versions and curves does the clock's own generated sdkconfig offer?
   Answer (C3 and C6, read from the generated sdkconfig on 2026-12-04): TLS 1.2 only, key exchange ECDHE-ECDSA only, curve P-256 only, AES-GCM and AES-CCM with SHA-256 and SHA-384; no TLS 1.3, X25519, ChaCha20, RSA key exchange, renegotiation or session tickets.
 - [x] Does the 120 s health deadline cover SNTP, the handshake and the first mqtts tick?
@@ -69,7 +69,7 @@ Requested by the fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); builds
 - [x] Design approved (operator decisions 2026-11-30)
 - [ ] T20 WPA2 portal and PSK recipe, both tiers (startable on 0.8.0)
   - Progress 2026-11-30: firmware on both tiers passes `just verify`, `just --set ramdisk /nonexistent verify-fw` and `just verify-hal c3`; nothing has run on a device yet.
-  - ESP-IDF tier on the C3 (rgb-clock-dbbd, 2026-12-05, image 0.4.2): the AP is WPA2-Personal, a join with a wrong passphrase is refused, a full submission with the token commits, and the clock is back on https DDI and the mqtts tick 13 s after the restart.
+  - ESP-IDF tier on the C3 (2026-12-05, image 0.4.2): the AP is WPA2-Personal, a join with a wrong passphrase is refused, a full submission with the token commits, and the clock is back on https DDI and the mqtts tick 13 s after the restart.
   - The PSK has 0 occurrences in the serial capture, in the re-entry portal page and in `/status` (raw and encoded forms, counts only); no password or token input carries a value.
   - BOOT re-entry: a short press on the provisioned clock reopened the same WPA2 AP with the stored record kept, and a 3 s hold (factory reset) opened it with the record erased.
   - ESP-IDF tier on the C3: done (fleet R20 acceptance, all six checks). Still open: the no-PSK boot, and every check on the esp-hal tier and the C6.
@@ -80,15 +80,15 @@ Requested by the fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); builds
   - Nothing has run on a device yet; the floor is not consumed by a TLS gate until T18, and the esp-hal tier waits for T19.
   - Threat note: SNTP is plaintext and unauthenticated, so an attacker on the path can pick any time between the floor and now; the floor does not stop a replay of an expired certificate.
     A second time source or a plausibility cap moves to T19.
-  - B6 on the C3 (rgb-clock-dbbd, 2026-12-04): the lab image set the wall clock 4 s after link-up (SNTP restarted at link-up); the default image set it 1 s after the address arrived, only because lwIP's random startup delay ended after it.
+  - B6 on the C3 (2026-12-04): the lab image set the wall clock 4 s after link-up (SNTP restarted at link-up); the default image set it 1 s after the address arrived, only because lwIP's random startup delay ended after it.
   - Hardware checks still open: "wall clock set" within about 60 s of link-up on the C6, UDP 123 to the NTP server reachable, and whether lwIP SNTP retries when started before DHCP (fallback: start SNTP at link-up).
 - [x] T15 network v0.9.0 pinned (2026-12-04, crates.io `0.9` with wave `2026-12`)
 - [x] T18 https-only DDI with R1; the DDI transport starts only once `is_wall_clock_set(now, CLOCK_FLOOR_SECS)` holds, with a bounded wait the health deadline covers
   - Progress 2026-12-04: implemented on the ESP-IDF tier; `just verify`, `verify-fw` (C6), check and clippy (C3) and `image-check` for both chips pass; nothing has run on a device yet.
-  - C3 hardware run (rgb-clock-dbbd, 2026-12-04, USB flash, power-on reset): link up 5 s, SNTP answer and wall clock at the floor 10 s, DDI runtime start 10 s after boot; the first https poll was answered 1.6 s later (`DDI poll answered: Unauthorized`, so the handshake against R1 and the host name check passed and the server refused the token).
+  - C3 hardware run (2026-12-04, USB flash, power-on reset): link up 5 s, SNTP answer and wall clock at the floor 10 s, DDI runtime start 10 s after boot; the first https poll was answered 1.6 s later (`DDI poll answered: Unauthorized`, so the handshake against R1 and the host name check passed and the server refused the token).
   - Heap on that boot: 255 KiB free at boot, 148 KiB at link-up, 93 KiB free and 88 KiB minimum after the first TLS poll started.
   - A laptop check with the clock's offer (TLS 1.2, P-256, ECDHE-ECDSA AES-GCM, R1 as the only CA) negotiated `ECDHE-ECDSA-AES128-GCM-SHA256` with a leaf for the DDI host name (valid until 2027-05-31).
-  - Accepted on the C3 (rgb-clock-dbbd, 2026-12-05, with the T19 mqtts image): `DDI poll answered: Ok` 11 s after boot, an update to 0.4.2 downloaded over https in 27 s (1,664,320 B, SHA-256 verified), and the new image marked valid 31 s after its boot.
+  - Accepted on the C3 (2026-12-05, with the T19 mqtts image): `DDI poll answered: Ok` 11 s after boot, an update to 0.4.2 downloaded over https in 27 s (1,664,320 B, SHA-256 verified), and the new image marked valid 31 s after its boot.
   - A lab image without mqtts gets no tick from the fleet's broker, which keeps device accounts on its TLS listener only, so "marked valid" could only be shown together with T19.
   - Still open: the same run on a C6.
 - [ ] T19a desk part on 0.8.0: esp-hal `rgb-clock-<mac4>` device id as its MQTT client id, `MQTT_CLIENT_ID` removed (2026-12-01, host gates only)
@@ -99,14 +99,14 @@ Requested by the fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); builds
   - `Lab::await_clock` runs before the MQTT session is built, so the ring is dark until the clock is set; a waiting animation is a possible follow-up.
   - Sizes with both TLS clients: C6 lab 1,743,456 B (89 KiB free), C3 lab 1,662,640 B (168 KiB free); the option costs each image about 3 KiB.
   - Fleet host tests: the nudge spacing and in-flight rules are tested upstream (`juggler` 0.9.0 `ota/ddi/poller.rs`); the payload never reaches the nudge hook, and `clock-app` tests that other topics reach only the hook.
-  - C3 hardware run (rgb-clock-dbbd, 2026-12-05, USB flash, then an update over DDI): wall clock set 6 s, mqtts session up 9 s, first tick 12 s after a power-on boot; no plain MQTT attempt in the log.
+  - C3 hardware run (2026-12-05, USB flash, then an update over DDI): wall clock set 6 s, mqtts session up 9 s, first tick 12 s after a power-on boot; no plain MQTT attempt in the log.
   - A nudge on the device's topic triggered the poll that admitted the update; the stored broker of the board named a plain port and was ignored.
   - Heap on the C3: 65 KiB free and 62 KiB minimum with both TLS sessions up; 37 KiB minimum across the download.
   - Progress 2026-12-05, esp-hal tier: the `fleet` feature is implemented on `rustyfarian-esp-hal-rgb-clock` ([ADR-011](../adr/011-fleet-image-compiles-in-its-broker.md), amendment): an SNTP task (`src/sntp.rs`), mqtts with the compiled-in broker and R1, the device id as client id and user name, and the nudge subscription logged.
   - Host and build gates passed on 2026-12-05: `just verify`, `just verify-hal c3`, `just verify-hal-fleet c3`, `just deny`, and `just build-hal-fleet c3` with `just image-check-hal c3`.
   - Sizes: the default esp-hal image is 812,672 B, unchanged, and ends at 0xd6680; the fleet image is 1,002,896 B, ends at 0x104d90 and leaves 2668 KiB before `portal_psk`.
   - Nothing has run on a board; the 72 KiB default heap and the 136 KiB fleet heap are not measured on hardware yet.
-  - The fleet image logs the free heap and the minimum since boot after every MQTT connect, and `build-hal-fleet` runs `trust-anchor-check` first.
+  - The fleet image logs the free heap and the minimum since boot after every MQTT connect; the build script pins the trust anchor (`FLEET_ROOT_CERT`, since 2026-12-11; before that `build-hal-fleet` ran `trust-anchor-check` first).
   - Review fixes 2026-12-05: one SNTP sync asks every resolved address even after failed lookups, a refusal by every address keeps its one-hour pause across reconnects, and `TICK_TOPIC_OVERRIDE` refuses the `rustyfarian/ota/` tree on every image.
   - Follow-ups, not blocking R21: a minimum gap between SNTP bursts when the access point flaps, no panic when a task cannot be spawned, the tier-shared rules (floor parsing, unset-clock warning, nudge topic, SNTP retry decisions) in `clock-pure` with host tests, a CI job for the fleet build.
   - Still open: the C6, the refusal cases (wrong CA, wrong name, unset clock), and the esp-hal hardware run (fleet R21).

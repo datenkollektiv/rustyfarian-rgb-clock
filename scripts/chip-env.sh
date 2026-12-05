@@ -22,6 +22,14 @@ if [ -z "$example" ]; then
     printf 'Usage: %s <idf_{chip}_{name}>  e.g. idf_c6_rgb_clock\n' "$0" >&2
     exit 2
 fi
+# `--idf-only` (second argument) refuses a name of another tier: the ESP-IDF build and flash
+# scripts pass it, so `hal_c3_rgb_clock` cannot silently build and flash the ESP-IDF image.
+if [ "${2:-}" = "--idf-only" ]; then
+    case "$example" in
+        idf_*) ;;
+        *) printf '"%s" is not an ESP-IDF example (idf_{chip}_{name}); the esp-hal tier has its own recipes (just --list, group hal).\n' "$example" >&2; exit 1 ;;
+    esac
+fi
 chip=$(printf '%s' "$example" | cut -d_ -f2)
 
 case "$chip" in

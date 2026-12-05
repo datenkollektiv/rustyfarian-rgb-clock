@@ -14,7 +14,8 @@ if [ -z "$example" ]; then
     exit 2
 fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-eval "$("$SCRIPT_DIR/chip-env.sh" "$example")"
+chip_env="$("$SCRIPT_DIR/chip-env.sh" "$example" --idf-only)" || exit 1
+eval "$chip_env"
 shift
 
 printf 'Building %s (MCU=%s, target=%s)...\n' "$example" "$MCU" "$TARGET"

@@ -518,6 +518,43 @@ pub const fn ddi_start_gate(link_up: bool, clock_set: bool, deadline_passed: boo
     }
 }
 
+/// How the running OTA slot relates to the bootloader's app rollback ([`classify_ota_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotKind {
+    /// The slot is confirmed, or not under rollback control (a USB-flashed image, an
+    /// unreadable otadata): a reset boots it again, and nothing needs to roll back.
+    NotPending,
+    /// The bootloader marked the slot pending verification: unless the app marks itself
+    /// valid, the next reset falls back to the previous slot.
+    Pending,
+    /// The slot reads `New`: a rollback bootloader would have moved it to `Pending`, so
+    /// this bootloader has no app rollback and a reset would boot the same image again.
+    NoRollbackBootloader,
+}
+
+/// Classifies the raw otadata image state (`esp_ota_img_states_t`) of the running slot.
+///
+/// Raw values: `0` New, `1` PendingVerify, `2` Valid, `3` Invalid, `4` Aborted,
+/// `0xFFFF_FFFF` Undefined. Everything but `New` and `PendingVerify` needs no rollback.
+#[must_use]
+pub const fn classify_ota_state(raw: u32) -> SlotKind {
+    match raw {
+        0 => SlotKind::NoRollbackBootloader,
+        1 => SlotKind::Pending,
+        _ => SlotKind::NotPending,
+    }
+}
+
+/// Whether the BOOT re-entry window is offered.
+///
+/// It needs a portal PSK (without one the portal stays closed), and never on a pending
+/// image: a re-entry opens the portal or erases the stored record, and a pending image
+/// must instead reset so the bootloader rolls it back.
+#[must_use]
+pub const fn reentry_allowed(slot: SlotKind, psk_present: bool) -> bool {
+    psk_present && !matches!(slot, SlotKind::Pending)
+}
+
 /// Returns the trimmed `value` when it is set and non-blank, else `fallback`.
 ///
 /// Used for build-time portal prefills so a padded env var cannot ship
@@ -1466,6 +1503,45 @@ mod tick_tests {
                 ddi_start_gate(link_up, clock_set, deadline_passed),
                 expected,
                 "link_up={link_up} clock_set={clock_set} deadline_passed={deadline_passed}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_ota_state_maps_every_raw_value() {
+        use SlotKind::{NoRollbackBootloader, NotPending, Pending};
+        let cases = [
+            (0, NoRollbackBootloader),
+            (1, Pending),
+            (2, NotPending),
+            (3, NotPending),
+            (4, NotPending),
+            (5, NotPending),
+            (0xFFFF_FFFE, NotPending),
+            (0xFFFF_FFFF, NotPending),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(classify_ota_state(raw), expected, "raw={raw:#x}");
+        }
+    }
+
+    #[test]
+    fn reentry_is_offered_only_with_a_psk_and_never_on_a_pending_image() {
+        use SlotKind::{NoRollbackBootloader, NotPending, Pending};
+        // (slot, psk_present, expected)
+        let cases = [
+            (NotPending, true, true),
+            (NotPending, false, false),
+            (Pending, true, false),
+            (Pending, false, false),
+            (NoRollbackBootloader, true, true),
+            (NoRollbackBootloader, false, false),
+        ];
+        for (slot, psk_present, expected) in cases {
+            assert_eq!(
+                reentry_allowed(slot, psk_present),
+                expected,
+                "slot={slot:?} psk_present={psk_present}"
             );
         }
     }

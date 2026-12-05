@@ -85,13 +85,16 @@ Missing upstream pieces become feature requests to the upstream repository, or c
   - Deferred: a static ring cue during the BOOT window; it needs the ring built before `gate_reentry`.
   - Known gap: a wrong Wi-Fi password retries forever with the ring on the rainbow; recover with `just erase-flash`.
   - 2026-10-30 pin move to `01ff1b9`: re-entry types come from `rustyfarian-esp-hal-network`, the session owns SoftAP bring-up, store read-back fix `7727443` included.
-  - Passed on the C3 2026-10-31: AP `Rustyfarian-C4F4` with portal name `rgb-clock`, pairing ring, BOOT short press keeps the record, 3 s hold erases it, provision/commit/reboot into the face.
+  - Passed on the C3 2026-10-31: AP `Rustyfarian-XXXX` with portal name `rgb-clock`, pairing ring, BOOT short press keeps the record, 3 s hold erases it, provision/commit/reboot into the face.
   - Boot now logs `Showing fixed time 12:34:56`.
   - Observed: two or three hitches in the rainbow while Wi-Fi connects (radio bring-up shares the one executor); cosmetic, recheck when M3 lands.
 - [ ] M3 — MQTT tick
   - Implemented 2026-11-05 through the shared `clock-app` (ADR-006, `one-clock-app-two-tiers-v1.md`); awaits the C3 hardware run.
 - [ ] M4 — C6 arm
 - [ ] M5 — OTA
+  - 2026-12-05, prepared without upstream: the version override, the `hal_c3_rgb_clock` bundle, and a pending image that resets instead of hanging.
+  - Open: the DDI client and the records in `nvs` on both tiers (rustyfarian-network 0.10.0, `esp-nvs`), `flash-hal` on `partitions.csv`.
+  - Hardware checks open, bench part only: a USB-flashed boot stays quiet about the slot state, a hand-activated pending slot rolls back, a provoked panic resets after 3 s.
 - [ ] Documentation updated (README, AGENTS.md, CHANGELOG)
 
 ## Session Log
@@ -115,3 +118,5 @@ Missing upstream pieces become feature requests to the upstream repository, or c
 - 2026-10-31 — Pin move hardware-validated on the C3 (portal, short press, 3 s erase, commit/reboot); boot logs the fixed time; README states the static face
 - 2026-11-05 — M3 implemented via the shared clock app; pin moved to `a53c434` (temporary local source); `verify-hal`, `build-hal` green; not yet flashed
 - 2026-11-27 — Dropped the local IPv4-only broker check; network 0.8.0 resolves DNS names; awaits a C3 run with a hostname broker
+- 2026-12-05 — M5 groundwork (fleet R24a): `FIRMWARE_VERSION_OVERRIDE` on the esp-hal build, the esp-hal bundle, and no hang of a pending image; host, hal and IDF gates passed, nothing run on a board.
+- 2026-12-06 — The two shared partition rows are taken out again: upstream keeps the records of both tiers in `nvs` through `esp-nvs` (its ADR 029), so no new rows and no table write are needed.

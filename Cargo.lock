@@ -1392,6 +1392,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "911aadae41ec99104efa865bd0b6e486b4b735999f9b571963748a46d16495ab"
 
 [[package]]
+name = "esp-nvs"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "952c42de0a9b05e4c833c55ea6776075a7ca688dfc19042b16db196ef5ee5bf4"
+dependencies = [
+ "embedded-storage",
+ "strum 0.27.2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "esp-phy"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2220,9 +2231,9 @@ dependencies = [
 
 [[package]]
 name = "juggler"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d521b2a6cc555838eb3ddfdb098cf23a3c1f08bb8b61ca8778cdc7d1483886fc"
+checksum = "8fc3c6c66b6b2285a7500bbce914ae4c399241012294685e0f897c1992d59980"
 dependencies = [
  "anyhow",
  "embassy-time",
@@ -2894,10 +2905,11 @@ dependencies = [
 
 [[package]]
 name = "rustyfarian-esp-hal-network"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9961003d568e729c1fe056e7b115a185882af2e5ea4edfbf2158022393336997"
+checksum = "a1703b3cdefc411655038e32d63f588565708e7c461fe7a795a8b9182e20a0b0"
 dependencies = [
+ "anyhow",
  "critical-section",
  "embassy-executor",
  "embassy-futures",
@@ -2910,6 +2922,7 @@ dependencies = [
  "esp-alloc",
  "esp-bootloader-esp-idf",
  "esp-hal",
+ "esp-nvs",
  "esp-radio",
  "esp-rtos",
  "esp-storage",
@@ -2951,6 +2964,7 @@ dependencies = [
  "rgb",
  "rustyfarian-esp-hal-network",
  "rustyfarian-esp-hal-ws2812",
+ "sha2",
  "smoltcp",
  "sntpc",
  "sntpc-net-embassy",
@@ -2976,11 +2990,12 @@ dependencies = [
 
 [[package]]
 name = "rustyfarian-esp-idf-network"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d487d72b1324073e03cb0eb77fb54dd206f65061349a3bea2d22c97469a6d5ea"
+checksum = "6f98775d203ddbc620b8419080460231d4b71aad51b3cd5cb9d50a95cd277850"
 dependencies = [
  "anyhow",
+ "embedded-storage",
  "embedded-svc",
  "embuild",
  "esp-idf-hal",
@@ -3022,6 +3037,7 @@ dependencies = [
  "rgb",
  "rustyfarian-esp-idf-network",
  "rustyfarian-esp-idf-ws2812",
+ "sha2",
 ]
 
 [[package]]
@@ -3099,9 +3115,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

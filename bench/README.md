@@ -52,6 +52,13 @@ That is the state of a fresh or fully erased board, and the same boot the Wokwi 
 - `just erase-flash` puts a local board into the expected state; it removes the board's PSK and its Wi-Fi and MQTT settings.
 - The bench never writes a PSK and the firmware has no bench-only path ([ADR-008](../docs/adr/008-per-device-portal-psk-partition.md)).
 
+The `portal` and `portal-reentry` checks of the esp-hal fleet image expect the opposite: a board that **holds a portal PSK**.
+
+- `portal` also expects no stored record, so the board opens the portal by itself; `portal-reentry` expects a provisioned board.
+- A board without a PSK logs `No portal PSK` and fails the first step of both.
+- The remote bench cannot put a board into either state: the PSK must have been written over USB with `just write-portal-psk hal` before the board went to the bench.
+- `just portal-check-secrets <clock> <any file>` tells whether a PSK is on file for a clock, without touching a board.
+
 ## Remote bench
 
 `just bench-submit BOARD EXAMPLE` builds here, writes the merged image (`just save-image`), uploads it with the scenario to a bench host's `rustyfarian-bench serve`, waits, and exits with the verdict.
@@ -75,6 +82,27 @@ The settings come from the environment first, otherwise from `shared-secrets/sec
 - The remote run is unattended: only the steps without a `confirm` or `attended = true` run, so its verdict is never a full pass.
 - The host picks a board by chip, and its boards may carry no LED ring: a remote pass shows the firmware boots, reaches its park and stays up, not what the LEDs show.
 - `just bench-boards --probe` reads every board's chip and MAC, which resets the boards.
+
+### esp-hal fleet image
+
+The bare-metal fleet image has its own path to the remote bench, because `just save-image` builds the ESP-IDF tier only.
+These recipes and the two checks have not run against the bench yet (2026-12-09).
+
+```sh
+just save-image-hal-fleet c3
+just bench-flash-hal-fleet bench-esp32c3-mini1 c3
+just bench-submit-hal-fleet portal tmp/bench/hal-portal.log
+just bench-submit-hal-fleet portal-reentry tmp/bench/hal-reentry.log
+```
+
+- `save-image-hal-fleet` writes the merged image (IDF-built bootloader, `partitions.csv`, app in `ota_0`) to `tmp/bench/hal_<chip>_rgb_clock-fleet.bin`; it touches no board and holds no password or token.
+- `bench-flash-hal-fleet` flashes that image onto a bench part without a check; extra arguments go to the bench's `pi-flash`, for example `--expect REGEX`.
+- `bench-submit-hal-fleet <check> <log>` uploads the image with a check and keeps the job log in `<log>`.
+- `portal` waits up to 7 minutes while a laptop in radio range joins with the PSK and submits the form (`just portal-open`, `just portal-submit`).
+- `portal-reentry` waits up to 4 minutes for a person at the bench to press RESET and then BOOT briefly, then watches the open portal for 3 minutes; the bench cannot press BOOT.
+- Both fit under the bench's default job timeout of 600 s; longer waits need a higher `--job-timeout` on the bench host.
+- The esp-hal access point is named after the base MAC, one lower than the device id, so the laptop recipes need `PORTAL_SSID`.
+- Both checks list the example `hal_c3_rgb_clock`, which `just build`, `just flash` and `just save-image` refuse as not an ESP-IDF example: run them through `bench-submit-hal-fleet`, and name the check (`just bench c3-mini1 boot`) for a local run.
 - The uploaded image holds the `.env` portal prefill (Wi-Fi SSID, broker host and port, MQTT user), never a password or token, and the host keeps it until its outbox is cleared.
 - `just bench-flash` is a different tool: it flashes an image onto a named bench part without a check (see the root [README](../README.md#remote-bench)).
 

@@ -77,8 +77,13 @@ const FLEET_MQTT_HOST: &str = env!("FLEET_MQTT_HOST");
 /// The broker's TLS port, from `build.rs` (`FLEET_MQTT_PORT`, default 8883).
 const FLEET_MQTT_PORT: &str = env!("FLEET_MQTT_PORT");
 /// The fleet root R1, the image's one trust anchor (ADR-010), with the trailing NUL the
-/// TLS stack needs. `just trust-anchor-check` pins the file to R1's fingerprint.
-const FLEET_ROOT_R1_PEM: &str = concat!(include_str!("../../certs/fleet-root-r1.crt"), "\0");
+/// TLS stack needs. `build.rs` reads it from `FLEET_ROOT_CERT` (default
+/// `certs/fleet-root-r1.crt`), refuses any file but R1 by its pinned fingerprint and stages
+/// it in `OUT_DIR`.
+const FLEET_ROOT_R1_PEM: &str = concat!(
+    include_str!(concat!(env!("OUT_DIR"), "/fleet-root.crt")),
+    "\0"
+);
 /// `Cargo.toml` package version, only to flag an override in the log.
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -234,7 +239,7 @@ impl LabBoot {
     /// Opens the record store, which also notes the boot slot so the note survives a
     /// crash later in this boot. Kept as a `Result`: the provisioning paths must not
     /// depend on it.
-    pub fn open(booted_at: Instant, nvs: esp_idf_svc::nvs::EspDefaultNvsPartition) -> Self {
+    pub fn open(booted_at: Instant, nvs: &rustyfarian_esp_idf_network::nvs::NvsPartition) -> Self {
         let records = open_records(nvs).context("failed to open the OTA records");
         if let Err(e) = &records {
             log::error!("{e:#}");

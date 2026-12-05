@@ -4,7 +4,7 @@ set -euo pipefail
 #
 # Usage:
 #   scripts/device-id.sh                     # reads the base MAC from the attached board (resets it)
-#   scripts/device-id.sh 40:4c:ca:47:97:28   # computes the id from a given base MAC
+#   scripts/device-id.sh 84:fc:e6:00:ab:cc   # computes the id from a given base MAC
 #
 # The id is `rgb-clock-` plus the SoftAP MAC's last two bytes, and the SoftAP MAC
 # is the base MAC (as `espflash board-info` prints it) + 1 in the last byte.

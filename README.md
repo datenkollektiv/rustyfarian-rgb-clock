@@ -143,7 +143,8 @@ It asserts that each way a table can be wrong is still rejected with the right d
 Wi-Fi and MQTT credentials are provisioned at runtime via a WPA2-protected SoftAP captive portal — no credentials live in the firmware image.
 A `.env` is optional: it only supplies **non-secret** defaults that pre-fill the portal form (see `.env.example`); passwords are never set there.
 Each clock has its own random portal PSK, written over USB with `just write-portal-psk`, so no shared secret is in any firmware image (see [ADR-008](docs/adr/008-per-device-portal-psk-partition.md)).
-A clock with a PSK and no usable settings pulses its ring amber and hosts a WPA2 access point named `Rustyfarian-XXXX`, where the four hex digits match its device id.
+A clock with a PSK and no usable settings pulses its ring amber and hosts a WPA2 access point named `Rustyfarian-XXXX`.
+On the ESP-IDF tier the four hex digits match its device id; on the esp-hal tier they are one lower (the base MAC itself), for example `Rustyfarian-ABCC` for `rgb-clock-abcd`.
 Connect with the PSK, open the captive portal, and submit your Wi-Fi + MQTT details.
 The [provisioning runbook](docs/runbooks/provision-a-clock.md) walks through all of it, from a fresh clone to a running clock.
 
@@ -271,7 +272,7 @@ An image that is not healthy by the 120 s failure deadline rolls back to the pre
 The server refuses an offer of the running version, or of a version that was rolled back, before any download.
 
 The `ddi-lab` image is for lab boards only and is never a release image.
-It talks to the DDI server over https only and trusts one certificate, the fleet root R1 in `certs/fleet-root-r1.crt` ([ADR-010](docs/adr/010-fleet-image-trusts-only-fleet-root-r1.md)); it never falls back to plain HTTP.
+It talks to the DDI server over https only and trusts one certificate, the fleet root R1, which the build reads from `FLEET_ROOT_CERT` (default: the git-ignored `certs/fleet-root-r1.crt`) and pins by fingerprint ([ADR-010](docs/adr/010-fleet-image-trusts-only-fleet-root-r1.md)); it never falls back to plain HTTP.
 `DDI_BASE_URL` is compiled in, so it must name the DDI server with its tenant path, for example `https://<lab-host>:<port>/DEFAULT`.
 A `ddi-lab` build without it, or with an `http://` URL, fails in `build.rs`.
 Its MQTT session is mqtts with the same trust anchor, to the broker compiled in from `FLEET_MQTT_HOST` (required, no default) and `FLEET_MQTT_PORT` (default 8883, [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md)).
@@ -293,6 +294,7 @@ The `ddi-lab` image also subscribes to `rustyfarian/ota/<device-id>/nudge`; a me
 
 The bundle for the fleet's ingest is a `.bin` with `.bin.sha256`, `.bin.version` and `.bin.chip` sidecars, written to `tmp/ddi-bundle/`.
 The version must be `MAJOR.MINOR.PATCH`.
+The example names the tier: `idf_c3_rgb_clock` bundles the `ddi-lab` image, `hal_c3_rgb_clock` the esp-hal fleet image.
 
 ```sh
 DDI_BASE_URL=https://<lab-host>:<port>/DEFAULT just ddi-bundle idf_c6_rgb_clock 0.3.1

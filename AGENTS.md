@@ -148,7 +148,8 @@ Read it before any debugging task; add an entry after any fix that took more tha
 
 ## Upstream Feature Requests
 
-Deliver a request to another rustyfarian repository by copying its file into the target repo's `review-queue/`.
+Deliver a request or a reply to another rustyfarian repository by copying its file into the target repo's `var/requests/`.
+Requests and replies from other repositories arrive in this repo's `var/requests/`; `var/` is git-ignored.
 Request drafts are local working files and are not committed; committed docs refer to the upstream feature doc, roadmap item or release instead.
 
 ## Coding Principles

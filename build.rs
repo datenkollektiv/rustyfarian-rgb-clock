@@ -2,8 +2,14 @@
 mod clock_floor;
 #[path = "build_support/clock_floor_build.rs"]
 mod clock_floor_build;
+#[path = "build_support/firmware_version.rs"]
+mod firmware_version;
 #[path = "build_support/tick_topic.rs"]
 mod tick_topic;
+#[path = "build_support/trust_anchor.rs"]
+mod trust_anchor;
+#[path = "build_support/trust_anchor_build.rs"]
+mod trust_anchor_build;
 
 fn main() {
     // Re-run only if the chip target changes.
@@ -43,26 +49,14 @@ fn main() {
     // version the image does not report is refused at the next boot by the
     // runtime's boot reconciliation, so a server-only override would only ever
     // roll itself back.
+    // Validation lives in `build_support/firmware_version.rs`, shared with the esp-hal build
+    // script and unit-tested by `just firmware-version-tests`.
+    println!("cargo:rerun-if-changed=build_support/firmware_version.rs");
     println!("cargo:rerun-if-env-changed=FIRMWARE_VERSION_OVERRIDE");
-    let firmware_version = match std::env::var("FIRMWARE_VERSION_OVERRIDE")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-    {
-        Some(v) => {
-            // Each part must fit the `u16` fields of the network crate's `Version`,
-            // or every device would reject the manifest as `manifest_invalid`.
-            let semver =
-                v.split('.').count() == 3 && v.split('.').all(|part| part.parse::<u16>().is_ok());
-            if !semver {
-                panic!(
-                    "FIRMWARE_VERSION_OVERRIDE=\"{v}\" is not MAJOR.MINOR.PATCH with parts below 65536"
-                );
-            }
-            v
-        }
-        None => std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION"),
-    };
+    let override_raw = std::env::var("FIRMWARE_VERSION_OVERRIDE").ok();
+    let package = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    let firmware_version = firmware_version::resolve(override_raw.as_deref(), &package)
+        .unwrap_or_else(|e| panic!("{e}"));
     println!("cargo:rustc-env=FIRMWARE_VERSION={firmware_version}");
 
     // The MQTT topic the clock takes its time from. Normally `tick`; demo-only
@@ -114,6 +108,7 @@ fn main() {
     // only for `ddi-lab`, so the default build needs no `.env` entry. The trimmed value is
     // re-emitted so the guard and the use site see the same string.
     println!("cargo:rerun-if-env-changed=DDI_BASE_URL");
+    let mut ddi_base_url = String::new();
     if std::env::var_os("CARGO_FEATURE_DDI_LAB").is_some() {
         let base_url = std::env::var("DDI_BASE_URL")
             .ok()
@@ -134,6 +129,7 @@ fn main() {
             );
         }
         println!("cargo:rustc-env=DDI_BASE_URL={base_url}");
+        ddi_base_url = base_url;
     }
 
     // The broker the lab image dials over mqtts, baked by `env!` in `src/ota/mod.rs`; the
@@ -150,6 +146,21 @@ fn main() {
             .unwrap_or_else(|e| panic!("{e}; set it in .env and rebuild"));
         println!("cargo:rustc-env=FLEET_MQTT_HOST={}", broker.host);
         println!("cargo:rustc-env=FLEET_MQTT_PORT={}", broker.port);
+
+        // The one TLS trust anchor of the lab image, `include_str!`ed by `src/ota/mod.rs`
+        // from `$OUT_DIR`. The build pins its fingerprint, so a wrong file is refused here.
+        // Reading and checking lives in `build_support/trust_anchor_build.rs`; the decision
+        // logic in `build_support/trust_anchor.rs` is unit-tested by `just trust-anchor-tests`.
+        println!("cargo:rerun-if-changed=build_support/trust_anchor.rs");
+        println!("cargo:rerun-if-changed=build_support/trust_anchor_build.rs");
+        println!("cargo:rerun-if-changed=build_support/check-only-root.crt");
+        let manifest_dir =
+            std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+        trust_anchor_build::emit(
+            std::path::Path::new(&manifest_dir),
+            &ddi_base_url,
+            broker.host,
+        );
     }
 
     // Soft or sharp hands, baked by `option_env!` in main.rs. The firmware parses it with the

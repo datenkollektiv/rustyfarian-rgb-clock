@@ -194,14 +194,14 @@ export CARGO_TARGET_DIR="$work/target"
 export FAKE_LOG="$log"
 export FAKE_DEVICE="$dev"
 export FAKE_SOPS_DB="$sops_db"
-export FAKE_MAC="40:4c:ca:47:97:28"
+export FAKE_MAC="40:4c:ca:00:ab:cc"
 export PORTAL_PSK_STORE="$store"
 export ESPFLASH_PORT=/dev/fake-port
 unset DRY_RUN PORTAL_PSK_DEVICE_ID FAKE_CARGO_FAIL FAKE_SOPS_FAIL FAKE_WRITE_CORRUPT || true
 
 # The device id for FAKE_MAC: base MAC + 1 in the last byte, as scripts/device-id.sh computes it.
 # Store entries are keyed by the full MAC; the device id is display only.
-device_id="rgb-clock-9729"
+device_id="rgb-clock-abcd"
 board_key="$FAKE_MAC"
 
 set_table() {
@@ -422,7 +422,7 @@ run_case "hal tier needs no table and writes the same offset" 0 \
 
 # --- portal-psk.sh: entries per board, one run per store --------------------------
 
-twin_mac="40:4c:ca:48:97:28"
+twin_mac="40:4c:ca:01:ab:cc"
 set_table "$ROOT_DIR/partitions.csv"
 seed "$old_psk" "" "$old_psk"
 run_case "a first board gets its own entry" 0 \
@@ -609,6 +609,72 @@ run_case "a read-back that differs fails the run" 1 \
 set_table "$FIXTURES/bad-psk-missing.csv"
 run_case "DRY_RUN reads and writes nothing on the board" 0 \
     "[dry-run] would run" "partition-table" "read-flash|write-bin" -- env DRY_RUN=1 "$WPT_SH"
+
+# --- portal-check secrets ------------------------------------------------------------
+
+CHECK_SH="$SCRIPT_DIR/portal-check.sh"
+check_psk="check-psk-Zx9<&>q7"
+check_mac="84:fc:e6:00:aa:00"
+mkdir -p "$(dirname "$store")"
+printf '%s:\n    device_id: rgb-clock-aa01\n    ap_password: ENC[fake]\n' "$check_mac" > "$store"
+printf '["%s"]["ap_password"]\t%s\n' "$check_mac" "$check_psk" > "$sops_db"
+printf 'boot line\nno secret here\n' > "$work/clean.log"
+printf 'boot line\npsk=%s\n' "$check_psk" > "$work/raw.log"
+printf 'boot line\n%s\n' "$(printf '%s' "$check_psk" | base64)" > "$work/base64.log"
+printf '<input value="check-psk-Zx9&lt;&amp;&gt;q7">\n' > "$work/escaped.html"
+
+printf '%s\n' "$(printf 'xy%s and more' "$check_psk" | base64)" > "$work/base64-offset.log"
+printf 'psk=%s\n' "$(printf '%s' "$check_psk" | od -An -tx1 | tr -d ' \n')" > "$work/hex.log"
+printf 'PskBuf([%s])\n' "$(printf '%s' "$check_psk" | od -An -tu1 | tr -s ' \n' ' ' | sed 's/^ //; s/ $//; s/ /, /g')" > "$work/decimal.log"
+printf 'ap_password=check-psk-Zx9%%3C%%26%%3Eq7\n' > "$work/urlencoded.log"
+printf 'a page with spaces\n' > "$work/saved page.html"
+
+# No form of the PSK may reach the terminal, whichever file triggered the finding.
+secrets_case() {
+    local name="$1" want="$2" needle="$3"
+    shift 3
+    run_case "$name" "$want" "$needle" - - -- "$CHECK_SH" secrets "$@"
+    check "$name: the output holds no PSK" \
+        bash -c '! printf "%s" "$1" | grep -qF -e "$2" -e "$3"' _ "$output" "$check_psk" "$(printf '%s' "$check_psk" | base64)"
+}
+
+secrets_case "a file without the PSK passes the secrets check" 0 \
+    "RESULT: PASS, the PSK is absent" aa01 "$work/clean.log"
+secrets_case "a file name with spaces is one file" 0 \
+    "saved page.html: 19 bytes, PSK occurrences 0" aa01 "$work/saved page.html"
+secrets_case "a raw PSK fails the secrets check and is not echoed" 1 \
+    "RESULT: FAIL, the PSK was found" rgb-clock-aa01 "$work/clean.log" "$work/raw.log"
+secrets_case "a base64 PSK fails the secrets check" 1 \
+    "(base64-0)" aa01 "$work/base64.log"
+secrets_case "a base64 PSK inside longer data fails the secrets check" 1 \
+    "(base64-2)" aa01 "$work/base64-offset.log"
+secrets_case "an HTML-escaped PSK fails the secrets check" 1 \
+    "(html-escaped)" aa01 "$work/escaped.html"
+secrets_case "a URL-encoded PSK fails the secrets check" 1 \
+    "url-encoded" aa01 "$work/urlencoded.log"
+secrets_case "a hex PSK fails the secrets check" 1 \
+    "(hex-lower)" aa01 "$work/hex.log"
+secrets_case "a PSK printed as decimal bytes fails the secrets check" 1 \
+    "(bytes-decimal)" aa01 "$work/decimal.log"
+secrets_case "the MAC names the clock too" 1 \
+    "RESULT: FAIL, the PSK was found" "$check_mac" "$work/raw.log"
+secrets_case "a clock that is not on file cannot be checked" 2 \
+    "rgb-clock-bb02 is not in" bb02 "$work/clean.log"
+# Two boards on file under one device id: the id alone must not pick one of them.
+other_mac="84:fc:e6:00:bb:00"
+printf '%s:\n    device_id: rgb-clock-aa01\n    ap_password: ENC[fake]\n' "$other_mac" >> "$store"
+printf '["%s"]["ap_password"]\t%s\n' "$other_mac" "other-psk-Qw3rty77" >> "$sops_db"
+secrets_case "a device id that two boards share is refused" 2 \
+    "matches several clocks; use the MAC" aa01 "$work/raw.log"
+secrets_case "the MAC picks the right board of the two" 1 \
+    "RESULT: FAIL, the PSK was found" "$check_mac" "$work/raw.log"
+secrets_case "the other board's PSK is absent from the same file" 0 \
+    "RESULT: PASS, the PSK is absent" "$other_mac" "$work/raw.log"
+# The clock is on file, but sops cannot decrypt: neither a finding nor a pass.
+: > "$sops_db"
+secrets_case "a failing sops is no finding and no pass" 2 \
+    "could not read the portal password" "$check_mac" "$work/raw.log"
+rm -rf "$(dirname "$store")" "$sops_db"
 
 # --- leftovers --------------------------------------------------------------------
 

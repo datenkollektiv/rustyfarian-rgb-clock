@@ -1,0 +1,23 @@
+# WPA2 provisioning portal of the bare-metal fleet image (fleet R20b), on a board that holds a
+# portal PSK and no stored record. The board opens the portal by itself; the operator then joins
+# from a laptop in radio range and submits the form (`just portal-open`, `just portal-submit`),
+# while this check keeps the serial log. Contract: the log lines of
+# crates/rustyfarian-esp-hal-rgb-clock/src/main.rs and upstream's open-AP warning.
+# The waits fit under the bench's default job timeout of 600 s, flash included.
+# A board without a PSK logs `No portal PSK` and fails the first step; a provisioned board never
+# opens the portal and fails it too (see bench/README.md "Board state").
+examples = ["hal_c3_rgb_clock"]
+
+[[step]]
+say = "The portal access point comes up, with a PSK and without the open-AP warning"
+expect = ['rustyfarian-esp-hal-rgb-clock', 'Provisioning AP "Rustyfarian-[0-9A-F]{4}" up']
+reject = 'softap is open|No portal PSK|Portal PSK read failed|OutOfBounds|panicked|PANIC'
+timeout = 30
+arm = false       # the boot log is printed during the reset, before the step
+
+[[step]]
+say = "Within 7 minutes a station joins with the PSK, the form is committed and the clock boots with the record"
+expect = ['Provisioning event: ClientConnected', 'Credentials committed', 'Provisioning committed', 'Provisioned \(wifi_mqtt\)']
+reject = 'softap is open|Portal PSK read failed|OutOfBounds|panicked|PANIC'
+timeout = 420
+arm = false

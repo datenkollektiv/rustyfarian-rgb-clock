@@ -64,8 +64,8 @@ just device-id
 
 Note two values for later:
 
-- the MAC address from `board-info`, in lowercase, for example `84:fc:e6:00:db:bc`;
-- the device id from `device-id`, for example `rgb-clock-dbbd`; its last four characters are the suffix of the access point name.
+- the MAC address from `board-info`, in lowercase, for example `84:fc:e6:00:ab:cc`;
+- the device id from `device-id`, for example `rgb-clock-abcd`; its last four characters are the suffix of the access point name.
 
 ## Flash the firmware
 
@@ -125,10 +125,12 @@ Print the board's portal password; replace the MAC with the one you noted.
 The password appears in the terminal, so close or clear it afterwards.
 
 ```sh
-sops decrypt --extract '["84:fc:e6:00:db:bc"]["ap_password"]' shared-secrets/portal-psk.yaml
+sops decrypt --extract '["84:fc:e6:00:ab:cc"]["ap_password"]' shared-secrets/portal-psk.yaml
 ```
 
-1. Join the Wi-Fi network `Rustyfarian-XXXX` (the suffix of the device id in upper case) with that password.
+1. Join the Wi-Fi network `Rustyfarian-XXXX` with that password.
+   - On the ESP-IDF tier `XXXX` is the suffix of the device id in upper case.
+   - On the esp-hal tier it is one lower, the base MAC itself: `Rustyfarian-ABCC` for `rgb-clock-abcd`.
 2. The captive portal opens by itself; if it does not, browse to `http://192.168.4.1`.
 3. Enter the Wi-Fi name and password, the MQTT host and port, and the MQTT user and password if the broker needs them.
 4. Save.
@@ -142,8 +144,25 @@ Join the access point; the recipe reads the portal password from the encrypted s
 Name the clock by its device id, the id's last four characters or its MAC; with one clock on file the name can be left out.
 
 ```sh
-just portal-open dbbd
+just portal-open abcd
 ```
+
+The recipe derives the network name from the device id, which fits the ESP-IDF tier.
+For a clock on the esp-hal tier, give the name in `PORTAL_SSID`:
+
+```sh
+PORTAL_SSID=Rustyfarian-ABCC just portal-open abcd
+```
+
+Three more recipes record evidence for the WPA2 portal, each named by the clock and honouring `PORTAL_SSID`:
+
+| Recipe | What it shows |
+|:--|:--|
+| `just portal-check-refusal abcd` | A join with a wrong passphrase is refused (macOS) |
+| `just portal-check-ap abcd` | While joined: the security mode, the saved portal page, and the count of prefilled password inputs (macOS) |
+| `just portal-check-secrets abcd <file>...` | The clock's portal PSK is absent from the files, in raw, HTML-escaped, URL-encoded, hex, decimal-byte and base64 form; exit 1 when found, 2 when it could not check |
+
+The first two write their records to `tmp/portal-check/`, or to `PORTAL_CHECK_DIR`.
 
 Submit the form.
 The recipe keeps the values the portal prefills and asks for the Wi-Fi password, the MQTT password and (on a lab image) the DDI token without showing them.
@@ -265,6 +284,8 @@ Updates, rollback and measurements are in the [DDI bench test runbook](ddi-bench
 | `write-portal-psk` cannot create the store | No age key or no `.sops.yaml` | Do "Set up the machine once" |
 | Red pulse after writing the password | The board was not reset | Press RESET |
 | `Rustyfarian-XXXX` does not appear | No portal password, or settings are stored | Check the serial line; use the BOOT button to reopen the portal |
+| `portal-open` cannot join although the ring pulses amber | The clock runs the esp-hal tier, whose network name is one lower than the device id | Read the name from the `Provisioning AP "…" up` serial line and pass it in `PORTAL_SSID` |
+| A short BOOT press right after an update does nothing (esp-hal tier) | The new image is not marked valid yet, and offers no re-entry until it is | Wait for `the slot is marked valid`, press RESET, then BOOT |
 | `[wifi] disconnected — reason 15 (4WAY_HANDSHAKE_TIMEOUT)`, repeating | The stored Wi-Fi password is wrong | Reopen the portal with the BOOT button and submit again with the right password |
 | `mqtt_client: Connection refused, not authorized` every 10 s | The broker listener the clock dials has no account for the MQTT user, or the password is wrong; a lab image always logs in as its device id, and a listener that admits anonymous clients still refuses an unknown user name | Create the account on that listener of the broker, or reopen the portal with the BOOT button and enter the right MQTT user and password |
 | `just portal-submit` cannot reach the portal, although a browser on the same laptop shows it | macOS blocks the terminal app from the local network (`No route to host` at once) | Allow the terminal under System Settings, Privacy & Security, Local Network; close a captive-portal pop-up with Cancel, then Use Without Internet; or paste the values in the browser |

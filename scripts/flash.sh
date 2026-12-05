@@ -28,7 +28,8 @@ if [ -z "$example" ]; then
 fi
 port="${2:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-eval "$("$SCRIPT_DIR/chip-env.sh" "$example")"
+chip_env="$("$SCRIPT_DIR/chip-env.sh" "$example" --idf-only)" || exit 1
+eval "$chip_env"
 
 # Builds, checks the app exists, resolves exactly one IDF bootloader, and verifies
 # rollback is compiled into it. Exits non-zero with its own diagnostics on failure.
