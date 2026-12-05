@@ -23,3 +23,10 @@ bench/*/logs/
 bench/*/results.jsonl
 # Per-machine bench values (board MACs).
 bench/bench.local.toml
+
+# Agent toolbox staging and archive (skill records)
+/var/
+
+# Local SOPS and MCP configuration
+.sops.yaml
+.mcp.json

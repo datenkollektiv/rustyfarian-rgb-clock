@@ -97,7 +97,7 @@ Local equivalents: `just act test`, `just act audit`, `just act fmt`, `just act`
 
 ## Maintenance Protocol
 
-Each cycle produces three files in `audit/` (git-ignored, local logs):
+Each cycle produces three files in `var/audit/` (git-ignored, local logs):
 
 1. `YYYY-MM-DD-<cadence>-audit.md` — read-only assessment.
 2. `YYYY-MM-DD-<cadence>-plan.md` — executable plan derived from the audit.

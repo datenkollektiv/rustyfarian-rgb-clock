@@ -54,7 +54,7 @@ No registry publish; the release is the signed tag plus a GitHub release page.
 
 ## Release Record Location
 
-Each release produces three files in `release/`:
+Each release produces three files in `var/release/` (git-ignored, local logs):
 
 1. `YYYY-MM-DD-<version>-preflight.md` — pre-flight assessment.
 2. `YYYY-MM-DD-<version>-plan.md` — ordered execution plan.
