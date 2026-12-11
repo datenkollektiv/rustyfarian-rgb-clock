@@ -203,8 +203,7 @@ FLEET_MQTT_HOST=<broker> NTP_SERVER=<ntp-host> DDI_BASE_URL=https://<lab-host>:<
 ```
 
 - SoftAP provisioning, Wi-Fi station mode and BOOT-button portal re-entry were validated on the C3 with the earlier open AP.
-- The WPA2 portal and its per-device PSK still need a C3 hardware run.
-- MQTT time awaits a C3 hardware run, as does a broker given as a DNS name rather than an IPv4 address.
+- The WPA2 portal with its per-device PSK, the mqtts tick from a broker given as a DNS name, and DDI updates with rollback ran on the C3 on 2026-12-11.
 - The `fleet` image runs on the C3 (design in [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md)): on 2026-12-09 one board went from the ESP-IDF `ddi-lab` image to the esp-hal `fleet` image and back over DDI, both marked valid, and kept its provisioning.
 - The `ddi-lab` and `fleet` images share `partitions.csv` and keep their records in `nvs` in ESP-IDF's format, so a board switches between them by a DDI update.
 - The default esp-hal image uses espflash's default table and has no OTA, so moving a board onto or off it needs a USB flash; a board provisioned by v0.4.0 then needs `just erase-nvs` once (see [Reprovisioning & recovery](#reprovisioning--recovery)).
@@ -231,6 +230,9 @@ Fields:
 - `second`: 0-59 (mapped to 12 positions)
 
 Both firmwares reject a tick with a value out of range, a missing or extra key, or more than 64 bytes, and keep the current face.
+
+Each hand lights one LED by default (`sharp`).
+Build with `CLOCK_HANDS=soft` (in `.env` or the shell) to spread each hand over its two nearest LEDs; the mode is baked in at build time.
 
 ## Flashing
 

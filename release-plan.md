@@ -14,7 +14,8 @@ Draft of 2026-11-12, derived from the `v0.2.0` release; confirm before the first
 
 - **Release branch:** `main`; feature branches merge first.
 - **Tag format:** `vX.Y.Z`, annotated and SSH-signed (`tag.gpgSign = true`), message `Release vX.Y.Z`.
-- **Tagging:** manual; CI runs on pushes to `main`, not on tags.
+- **Tagging:** manual through `just release-tag X.Y.Z`, which tags `origin/main` after checking its version and CHANGELOG entry; CI runs on pushes to `main`, not on tags.
+- **Recipes:** `just release-notes`, `release-tag`, `release-verify` and `release-rollback` (`scripts/release.sh`).
 
 ## Pre-flight Checklist
 
@@ -50,10 +51,9 @@ No registry publish; the release is the signed tag plus a GitHub release page.
 
 ## Rollback Procedure
 
-1. Delete the remote tag: `git push --delete origin vX.Y.Z`.
-2. Delete the local tag: `git tag -d vX.Y.Z`.
-3. Revert the release commit: `git revert <sha>`.
-4. Delete the GitHub release page if one was created.
+1. Delete the tag on origin and locally: `just release-rollback X.Y.Z`.
+2. Revert the release commit, if there is one: `git revert <sha>`.
+3. Delete the GitHub release page if one was created.
 
 ## Release Record Location
 

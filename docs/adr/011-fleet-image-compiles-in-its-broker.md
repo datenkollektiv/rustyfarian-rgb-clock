@@ -2,10 +2,10 @@
 
 ## Status
 
-Accepted — 2026-12-04, amended 2026-12-05 for the esp-hal tier.
+Accepted — 2026-12-04, amended 2026-12-05 for the esp-hal tier, and 2026-12-11 for its DDI client.
 Adopts fleet ADR 004 (all-TLS fleet) for the MQTT session of the `ddi-lab` image on the ESP-IDF tier, as fleet request R19.
 Extends [ADR-010](010-fleet-image-trusts-only-fleet-root-r1.md): the same trust anchor and the same clock rule now cover the MQTT session.
-The esp-hal tier follows in the amendment of 2026-12-05 at the end of this file.
+The esp-hal tier follows in the amendment of 2026-12-05; the amendment of 2026-12-11 at the end of this file supersedes its "no DDI client" points.
 
 ## Context
 
@@ -85,3 +85,14 @@ It has no wall clock of its own, and its 72 KiB heap does not fit one `mqtts://`
 - The fleet image needs UDP 123 to `NTP_SERVER` before its TLS session can start.
 - Moving the fleet broker or the NTP server needs a new build of the image.
 - Nothing has run on a board yet; the hardware run must show the free-heap lines and the refusal cases.
+
+## Amendment 2026-12-11: The esp-hal Fleet Image Takes DDI Updates
+
+With network 0.10.0 the esp-hal fleet image runs the upstream esp-hal DDI client, so the "no DDI client" statements of the 2026-12-05 amendment (its context and decision 7) no longer hold.
+
+1. The DDI client polls `DDI_BASE_URL` (required, `https://` only) with the same trust anchor and the same build-time clock floor as the MQTT session.
+2. A nudge on `rustyfarian/ota/<device id>/nudge` wakes the DDI client for an early poll instead of being only logged; the payload is still never read.
+3. The health policy marks a pending image valid only when the link is up, the MQTT session is connected and a tick was drawn within `clock_pure::HEALTH_TICK_WINDOW_MS`; otherwise it rolls back at the 120 s deadline.
+4. Both tiers keep their records in `nvs` in ESP-IDF's format, so the ESP-IDF `ddi-lab` image and the esp-hal fleet image replace each other by a DDI update and keep the provisioning.
+
+Hardware evidence on the C3 (2026-12-09 and 2026-12-11): an ESP-IDF to esp-hal to ESP-IDF switch by DDI, an esp-hal update without ticks rolled back at the deadline, and a normal one marked valid.

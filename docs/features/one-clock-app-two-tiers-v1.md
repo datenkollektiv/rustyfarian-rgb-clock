@@ -74,8 +74,8 @@ Delivers esp-hal clock M3 by construction.
 - [x] `clock-app` crate with host tests
 - [x] Shared app on IDF (tick via `receive`)
 - [x] Shared app on esp-hal (M3)
-- [ ] Hardware run on the C3, both images
-- [ ] Documentation updated
+- [x] Hardware run on the C3, both images (ESP-IDF `ddi-lab` 2026-12-09, esp-hal `fleet` 2026-12-11)
+- [x] Documentation updated (README, AGENTS.md, ADR-006)
 
 ## Session Log
 
@@ -83,3 +83,4 @@ Delivers esp-hal clock M3 by construction.
 - 2026-11-05 — Analysis workflow answered Q1 and Q2 and recorded the upstream gaps; plan approved
 - 2026-11-05 — Steps 1–6 implemented; `verify`, `verify-hal`, IDF C3/C6, unhealthy and hal builds, `deny` green; not yet flashed
 - 2026-11-12 — Both tiers on network 0.7.0 from crates.io; `verify`, `clippy-hal`, `deny` green; not yet flashed
+- 2026-12-11 — Both images ran the shared clock app on the C3 (tier switch 2026-12-09, v0.5.0 acceptance 2026-12-11); the esp-hal ring now reports the driver write result, as `RingPort::show` requires.
