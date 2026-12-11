@@ -475,6 +475,15 @@ pub fn encode_tick_ms(since_boot_ms: u64) -> u32 {
     u32::try_from(since_boot_ms.max(1)).unwrap_or(u32::MAX)
 }
 
+/// How recent the last drawn tick must be for the health policy, in milliseconds.
+///
+/// Both tiers pass it to [`tick_is_fresh`]. Ticks arrive once a second, so a
+/// clock that drew once at boot and then stalled is not healthy.
+pub const HEALTH_TICK_WINDOW_MS: u64 = 10_000;
+
+// At least two tick periods, so one late tick does not fail the check.
+const _: () = assert!(HEALTH_TICK_WINDOW_MS >= 2_000);
+
 /// Whether the last tick (an [`encode_tick_ms`] value, `0` meaning never) is
 /// no older than `window_ms` at `now_ms` milliseconds since boot.
 #[must_use]
@@ -1544,6 +1553,20 @@ mod tick_tests {
                 "slot={slot:?} psk_present={psk_present}"
             );
         }
+    }
+
+    #[test]
+    fn health_tick_window_bounds() {
+        assert!(tick_is_fresh(
+            1 + HEALTH_TICK_WINDOW_MS,
+            1,
+            HEALTH_TICK_WINDOW_MS
+        ));
+        assert!(!tick_is_fresh(
+            2 + HEALTH_TICK_WINDOW_MS,
+            1,
+            HEALTH_TICK_WINDOW_MS
+        ));
     }
 
     #[test]

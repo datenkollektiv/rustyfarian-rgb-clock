@@ -197,8 +197,8 @@ async fn clock_loop<M: MqttClient, R: RingPort, H: Hooks>(
         }
         let leds = render_tick_mode(&tick, &cfg.colors, cfg.brightness, cfg.mode);
         buffer = leds.map(|(r, g, b)| RGB8::new(r, g, b));
-        // Only a frame that reached the ring counts as rendered: the lab image's health
-        // policy reads this signal, and an image whose every write fails must not pass.
+        // Only a frame that reached the ring counts as rendered: the health policy of
+        // the ESP-IDF lab image and the esp-hal fleet image reads this signal, and an image whose every write fails must not pass.
         if show(ring, &buffer) {
             hooks.tick_rendered(Instant::now());
         }

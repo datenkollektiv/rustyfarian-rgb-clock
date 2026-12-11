@@ -27,6 +27,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `just ddi-bundle hal_c3_rgb_clock <version>` writes the fleet bundle of the esp-hal fleet image, with the tier in the bundle name.
 - `just firmware-version-tests` (part of `just verify`): host tests for the version override both build scripts share.
 
+### Fixed
+
+- The esp-hal fleet image is marked valid only after it has drawn a tick within the last 10 s, as on the ESP-IDF tier; a pending image that connects but never shows the time rolls back at the 120 s health deadline. Both tiers share the window as `clock_pure::HEALTH_TICK_WINDOW_MS`.
+
 ## [0.4.0] - 2026-12-04
 
 Wave: `2026-12`

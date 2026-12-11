@@ -8,19 +8,12 @@
 //! reboot itself because the broker happens to be down.
 
 #[cfg(not(feature = "unhealthy"))]
-use clock_pure::tick_is_fresh;
+use clock_pure::{tick_is_fresh, HEALTH_TICK_WINDOW_MS};
 use rustyfarian_esp_idf_network::mqtt::MqttHandle;
 #[cfg(not(feature = "unhealthy"))]
 use std::sync::atomic::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU32};
-#[cfg(not(feature = "unhealthy"))]
-use std::time::Duration;
 use std::time::Instant;
-
-/// A tick must have rendered within this window to count. Ticks arrive once a
-/// second; a clock that rendered once at boot and then stalled is not healthy.
-#[cfg(not(feature = "unhealthy"))]
-const TICK_FRESHNESS: Duration = Duration::from_secs(10);
 
 /// Health facts only the app can observe.
 #[derive(Default)]
@@ -50,7 +43,7 @@ pub fn healthy<'a>(
         let tick_fresh = tick_is_fresh(
             u64::try_from(boot.elapsed().as_millis()).unwrap_or(u64::MAX),
             signals.last_tick_ms.load(Ordering::Relaxed),
-            u64::try_from(TICK_FRESHNESS.as_millis()).unwrap_or(u64::MAX),
+            HEALTH_TICK_WINDOW_MS,
         );
         tick_fresh && mqtt.is_connected() && ipv4
     }

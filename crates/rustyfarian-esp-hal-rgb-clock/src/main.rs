@@ -19,6 +19,8 @@
 //! over USB is not pending and keeps the portal and the no-PSK pulse. The fleet image's DDI
 //! client runs the health policy: it marks a pending image valid after its dwell and rolls it
 //! back at the failure deadline.
+//! Healthy means the link is up, the MQTT session is connected, and a tick was drawn within
+//! `clock_pure::HEALTH_TICK_WINDOW_MS`.
 
 #![no_std]
 #![no_main]
@@ -29,6 +31,8 @@ use clock_app::{ClockAppConfig, RingPort};
 use clock_pure::portal_psk::{parse_psk_record, RECORD_LEN};
 use clock_pure::SlotKind;
 use core::convert::Infallible;
+#[cfg(feature = "fleet")]
+use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_executor::{SpawnError, SpawnToken, Spawner};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 #[cfg(feature = "fleet")]
@@ -118,7 +122,8 @@ const BOARD: &str = "c3-devkit";
 /// Room for `rustyfarian/ota/<device id>/nudge`.
 #[cfg(feature = "fleet")]
 const NUDGE_TOPIC_MAX: usize = 64;
-/// The clock app's hooks: the nudge intake of the DDI client on the fleet image, none otherwise.
+/// The clock app's hooks: the nudge intake of the DDI client and the drawn-tick record of the
+/// health policy on the fleet image, none otherwise.
 #[cfg(feature = "fleet")]
 type AppHooks = FleetHooks;
 #[cfg(not(feature = "fleet"))]
@@ -291,6 +296,11 @@ async fn ring_task(mut ring: Ring) -> ! {
 }
 
 static LINK: WiFiManager = WiFiManager::new();
+
+/// `clock_pure::encode_tick_ms` of the embassy `Instant` at the last drawn tick.
+/// `0` means never.
+#[cfg(feature = "fleet")]
+static LAST_TICK_MS: AtomicU32 = AtomicU32::new(0);
 
 #[embassy_executor::task]
 async fn net_task(mut runner: embassy_net::Runner<'static, Interface>) -> ! {
@@ -978,6 +988,7 @@ fn fleet_session(builder: MqttBuilder, runtime: &DdiRuntime) -> Option<(MqttBuil
 }
 
 /// Fleet image hooks: a message on the nudge topic wakes the DDI worker; its payload is never read.
+/// They also record the drawn tick for the health policy.
 #[cfg(feature = "fleet")]
 struct FleetHooks {
     nudge: DdiNudge,
@@ -992,11 +1003,20 @@ impl Hooks for FleetHooks {
         log::info!("nudge received");
         true
     }
+
+    fn tick_rendered(&mut self, at: Instant) {
+        LAST_TICK_MS.store(
+            clock_pure::encode_tick_ms(at.as_millis()),
+            Ordering::Relaxed,
+        );
+    }
 }
 
 /// Fleet image: starts the DDI runtime and the health policy on their own tasks, because the
 /// clock app never returns. The policy marks the image valid after its dwell and rolls back at
 /// its failure deadline, and acts on a pending slot only.
+/// Healthy means the link is up, the MQTT session is connected, and a tick was drawn within
+/// `clock_pure::HEALTH_TICK_WINDOW_MS`.
 #[cfg(feature = "fleet")]
 fn start_ddi(
     spawner: &Spawner,
@@ -1023,7 +1043,8 @@ async fn ddi_task(runner: DdiRunner) -> ! {
     runner.run().await
 }
 
-/// Healthy means the link is up and the MQTT session is connected.
+/// Healthy means the link is up, the MQTT session is connected, and a tick was drawn within
+/// `clock_pure::HEALTH_TICK_WINDOW_MS`.
 #[cfg(feature = "fleet")]
 #[embassy_executor::task]
 async fn health_task(
@@ -1032,7 +1053,15 @@ async fn health_task(
     mqtt: rustyfarian_esp_hal_network::mqtt::MqttHandle,
 ) {
     let verdict = handle
-        .run_health_policy(boot, || LINK.is_ready() && mqtt.is_connected())
+        .run_health_policy(boot, || {
+            LINK.is_ready()
+                && mqtt.is_connected()
+                && clock_pure::tick_is_fresh(
+                    Instant::now().as_millis(),
+                    LAST_TICK_MS.load(Ordering::Relaxed),
+                    clock_pure::HEALTH_TICK_WINDOW_MS,
+                )
+        })
         .await;
     log::info!("Health policy settled: {verdict:?}");
 }
