@@ -110,7 +110,8 @@ Requested by the fleet as R18, R19 and R20 (fleet ADR 004, all-TLS goal); builds
   - Review fixes 2026-12-05: one SNTP sync asks every resolved address even after failed lookups, a refusal by every address keeps its one-hour pause across reconnects, and `TICK_TOPIC_OVERRIDE` refuses the `rustyfarian/ota/` tree on every image.
   - Follow-ups, not blocking R21: a minimum gap between SNTP bursts when the access point flaps, no panic when a task cannot be spawned, the tier-shared rules (floor parsing, unset-clock warning, nudge topic, SNTP retry decisions) in `clock-pure` with host tests, a CI job for the fleet build.
   - Review fix 2026-12-11: the esp-hal health check also needs a tick drawn within `clock_pure::HEALTH_TICK_WINDOW_MS` (10 s), as on the ESP-IDF tier; a pending image that connects but draws no tick rolls back at the 120 s deadline.
-  - Hardware check open: a no-tick bundle (`TICK_TOPIC_OVERRIDE=nobody/tick just ddi-bundle hal_c3_rgb_clock <version>`) rolls back, and a normal bundle is still marked valid.
+  - Passed on the C3 2026-12-11: a no-tick bundle (`TICK_TOPIC_OVERRIDE=nobody/tick`, 0.5.1) rolled back at the deadline, and a normal 0.5.2 was marked valid (fleet actions 18 and 19).
+  - The same run showed the esp-hal WPA2 portal with its PSK, the mqtts tick from a DNS-named broker, and DDI over TLS 1.3 on the C3.
   - Still open: the C6, the refusal cases (wrong CA, wrong name, unset clock), and the esp-hal hardware run (fleet R21).
 - [ ] Fleet B9 and B10 pass; esp-hal evidence handed back
 - [ ] Stale comments fixed (`sdkconfig.defaults` TLS block rewritten 2026-12-04; portal tradeoff comment still open)

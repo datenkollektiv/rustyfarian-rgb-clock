@@ -49,9 +49,10 @@ Justified against the `VISION.md` non-goal as richer pure logic for `clock-pure`
 - [x] Design approved
 - [x] Core implementation
 - [x] Tests passing
-- [ ] Documentation updated
+- [x] Documentation updated (README "MQTT Time Format", 2026-12-11)
 
 ## Session Log
 
 - 2026-11-15 — Feature doc created via /feature dialog
 - 2026-11-15 — Implemented via workflow; `verify`, `verify-fw`, `verify-hal` green; hardware gate open
+- 2026-12-11 — Shipped in v0.4.0; README now names `CLOCK_HANDS=soft`; the five open questions remain.

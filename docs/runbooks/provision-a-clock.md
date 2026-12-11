@@ -236,8 +236,9 @@ The ring stays dark until the wall clock is set, then shows the rainbow until th
 **esp-hal fleet image (C3)**
 
 The esp-hal fleet image is an opt-in build of the bare-metal clock, with the `fleet` feature.
-It has no DDI client, so it takes no firmware update; it takes the tick over mqtts and only logs a nudge.
-Set `FLEET_MQTT_HOST` and `NTP_SERVER` in `.env` (or the shell) before the build; `FLEET_MQTT_PORT` is optional and defaults to 8883.
+It takes the tick over mqtts and firmware updates over DDI, with the same health check and rollback as the ESP-IDF lab image; a nudge wakes its DDI client for an early poll.
+Set `FLEET_MQTT_HOST`, `NTP_SERVER` and `DDI_BASE_URL` (`https://` with the tenant path) in `.env` (or the shell) before the build; `FLEET_MQTT_PORT` is optional and defaults to 8883.
+The build reads the fleet root R1 from `FLEET_ROOT_CERT` (default: the git-ignored `certs/fleet-root-r1.crt`) and refuses any other certificate.
 The build compiles Mbed TLS from source, so it needs CMake and a clang with the riscv32 back end; `scripts/esp-clang.sh cmake` and `scripts/esp-clang.sh path` check them.
 The image needs UDP 123 to `NTP_SERVER` to set its clock, and the broker's TLS listener (8883) to reach the tick.
 
@@ -247,6 +248,7 @@ just flash-hal-fleet c3
 
 On the portal the MQTT host, port and user fields are ignored, because the image uses the compiled-in broker and the device id as its user name.
 The MQTT password must be the one of the device's account on the TLS listener, and an empty password stops the image with an error line.
+The form also asks for the device's DDI token; without a valid one the image opens the portal again.
 Then it connects only after SNTP has set the clock to at least the build-time floor.
 
 Healthy boot lines, in this order, with `<n>` and `<host>` filled in:
@@ -269,6 +271,7 @@ The free-heap readings to record are `Free heap at link up: <n> bytes, minimum s
 The minimum after the MQTT connect is the low point of the TLS handshake.
 Lines 8 to 10 and the two free-heap lines can come in a different order, but the clock lines always come before the TLS handshake.
 A clock that is still below the floor 10 s after link-up logs one WARN, and no mqtts connection starts until it is set.
+The DDI client logs `[ota] DDI poll answered: Ok` once the clock is set; a USB-flashed image ends its health policy with `NothingToVerify`.
 
 Updates, rollback and measurements are in the [DDI bench test runbook](ddi-bench-test.md).
 
@@ -290,4 +293,6 @@ Updates, rollback and measurements are in the [DDI bench test runbook](ddi-bench
 | `mqtt_client: Connection refused, not authorized` every 10 s | The broker listener the clock dials has no account for the MQTT user, or the password is wrong; a lab image always logs in as its device id, and a listener that admits anonymous clients still refuses an unknown user name | Create the account on that listener of the broker, or reopen the portal with the BOOT button and enter the right MQTT user and password |
 | `just portal-submit` cannot reach the portal, although a browser on the same laptop shows it | macOS blocks the terminal app from the local network (`No route to host` at once) | Allow the terminal under System Settings, Privacy & Security, Local Network; close a captive-portal pop-up with Cancel, then Use Without Internet; or paste the values in the browser |
 | Rainbow never turns into hands | No Wi-Fi, no broker, or nobody publishes `tick` | Check the settings on the portal and the publisher |
+| esp-hal fleet image stays on the rainbow, `Provisioned record has no MQTT password` | The portal was submitted with an empty MQTT password | Reopen the portal with the BOOT button and submit the password of the device's broker account |
+| esp-hal board resets every 3 s after a USB flash, `Failed to open the NVS partition` | Its settings were stored by v0.4.0, which the newer network crate cannot read | Run `just erase-nvs` once (keeps the portal password), then provision again |
 | Lab build fails: `DDI_BASE_URL must start with https://` | A plain-HTTP base URL | Use the `https://` URL of the DDI server |

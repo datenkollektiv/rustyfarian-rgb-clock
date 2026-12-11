@@ -13,32 +13,21 @@ Wave: `2026-12b`
 
 ### Changed
 
-- **Breaking:** the `ddi-lab` image talks to the DDI server over https only, with the fleet root R1 as its one trust anchor (ADR-010), supplied at build time through `FLEET_ROOT_CERT` (default: the git-ignored `certs/fleet-root-r1.crt`) and pinned by fingerprint in the build script; check, lint and CI builds use a tracked stand-in that the build accepts only with `*.invalid` hosts; `DDI_BASE_URL` must be `https://`, and an `http://` URL fails the build.
-- The `ddi-lab` DDI client starts only once the wall clock has reached the build-time floor; a pending image whose clock is still unset at the 120 s health deadline rolls back, and SNTP restarts at link-up so the clock is set a few seconds after it.
-- **Breaking:** the `ddi-lab` image takes the tick and the nudge over mqtts only, with the same trust anchor, from a broker compiled in (`FLEET_MQTT_HOST`, required, and `FLEET_MQTT_PORT`, default 8883; ADR-011); the broker host, port and client id stored by the portal are ignored.
-- The `ddi-lab` image starts its MQTT session and the clock app only once the wall clock has reached the build-time floor, so the ring stays dark until then.
-- **Breaking:** no NTP server is built in any more: `NTP_SERVER` is required for `ddi-lab` builds, as is `FLEET_MQTT_HOST`, and the default image starts SNTP only when `NTP_SERVER` is set.
-- The firmware's TLS offer is TLS 1.2 with ECDHE-ECDSA on P-256 only, with certificate validity dates checked (`CONFIG_MBEDTLS_HAVE_TIME_DATE`).
-- The esp-hal image no longer hangs: a panic or a provisioning store that cannot be opened resets the board after 3 s, and a task that cannot be spawned logs and resets instead of panicking.
-- An esp-hal image that is pending verification after an OTA activation resets instead of waiting in the portal, on the no-PSK pulse or on an unusable MQTT config, so the bootloader rolls it back; it offers no BOOT window. An image flashed over USB behaves as before. On the `fleet` image the DDI client then marks a pending image valid after its health check, or rolls it back at the 120 s deadline.
-- `just image-check-hal` also checks that the esp-hal image fits both OTA slots.
-- **Breaking:** an esp-hal board provisioned by v0.4.0 refuses its stored settings after the USB flash of this release and resets every 3 s: network 0.10 keeps them in ESP-IDF's NVS format and does not migrate the old record. Run `just erase-nvs` once, then provision again over the portal; the portal PSK stays. The ESP-IDF clock is not affected.
+- **Breaking:** the `ddi-lab` image is TLS-only: DDI over https and the tick and nudge over mqtts to a broker compiled in from `FLEET_MQTT_HOST`, trusting only the fleet root R1, which the build reads from `FLEET_ROOT_CERT` and pins by fingerprint (ADR-010, ADR-011); it offers TLS 1.2 with ECDHE-ECDSA on P-256 and connects only once the wall clock has reached the build-time floor.
+- **Breaking:** no NTP server is built in any more; `NTP_SERVER`, `FLEET_MQTT_HOST` and an `https://` `DDI_BASE_URL` are required for `ddi-lab` builds, and the default image starts SNTP only when `NTP_SERVER` is set.
+- **Breaking:** an esp-hal board provisioned by v0.4.0 refuses its stored settings after the USB flash of this release and resets every 3 s, because network 0.10 does not migrate them; run `just erase-nvs` once and provision again (the portal PSK stays, the ESP-IDF clock is not affected).
 
 ### Added
 
-- `just trust-anchor-tests` (part of `just verify`): host tests for the trust-anchor pin both build scripts enforce; `just trust-anchor-check [file]` cross-checks a copy of the fleet root R1 with openssl.
-- The esp-hal `fleet` image for the ESP32-C3 (`just build-hal-fleet`, `flash-hal-fleet`, `check-hal-fleet`, `clippy-hal-fleet` and `verify-hal-fleet`): mqtts to a broker compiled in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`, with the fleet root R1, SNTP with the build-time floor from `NTP_SERVER`, firmware updates through the upstream esp-hal DDI client with the health policy, and a nudge on the device's topic that wakes the DDI client for an early poll (ADR-011); opt-in, the default esp-hal image is unchanged, and the build needs CMake and clang.
-- The esp-hal build takes `FIRMWARE_VERSION_OVERRIDE` like the ESP-IDF build: the boot line, the portal and the app descriptor report it.
-- `just ddi-bundle hal_c3_rgb_clock <version>` writes the fleet bundle of the esp-hal fleet image, with the tier in the bundle name.
-- `just erase-nvs`: erases only the `nvs` partition (stored settings and OTA records) and keeps the portal PSK and the apps; `just erase-nvs-tests` (part of `just verify`) covers its port and table guards.
-- `just hal-flash-tests` (part of `just verify`): hardware-free tests for the rollback bootloader guard of the esp-hal fleet flash paths.
-- `just firmware-version-tests` (part of `just verify`): host tests for the version override both build scripts share.
+- The esp-hal `fleet` image for the ESP32-C3 (`just *-hal-fleet`, `just ddi-bundle hal_c3_rgb_clock`): mqtts tick, SNTP with the build-time floor, and DDI updates with health check and rollback through the upstream esp-hal client, woken early by a nudge; opt-in, and the build needs CMake and clang.
+- `just erase-nvs` erases only the `nvs` partition and keeps the portal PSK and the apps.
+- Tooling: the host suites `trust-anchor-tests`, `firmware-version-tests`, `hal-flash-tests` and `erase-nvs-tests` in `just verify`, and the `release-notes`, `release-tag`, `release-verify` and `release-rollback` recipes.
 
 ### Fixed
 
-- The esp-hal fleet image is marked valid only after it has drawn a tick within the last 10 s, as on the ESP-IDF tier; a pending image that connects but never shows the time rolls back at the 120 s health deadline. Both tiers share the window as `clock_pure::HEALTH_TICK_WINDOW_MS`.
-- The esp-hal clock app's ring reports the result of the LED driver write instead of queuing the frame for another task, so a failed write is never counted as a rendered tick and a fleet image whose writes all fail is not marked valid.
-- `just flash-hal-fleet`, `save-image-hal-fleet` and `bench-flash-hal-fleet` refuse a bootloader built without rollback, or none at all, as the ESP-IDF flash path does; before, `flash-hal-fleet` fell back to espflash's bundled bootloader, which cannot roll back an update.
+- The esp-hal fleet image is marked valid only after it has drawn a tick in the last 10 s, as on the ESP-IDF tier, so an image that connects but never shows the time rolls back.
+- The esp-hal ring reports the LED driver's write result, so a failed write never counts as a rendered tick, and the esp-hal image resets instead of hanging on a panic or an unreadable store.
+- `just flash-hal-fleet`, `save-image-hal-fleet` and `bench-flash-hal-fleet` refuse a bootloader without rollback instead of falling back to espflash's bundled one.
 
 ## [0.4.0] - 2026-12-04
 

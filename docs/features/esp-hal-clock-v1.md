@@ -47,9 +47,9 @@ Missing upstream pieces become feature requests to the upstream repository, or c
 - The C3 console is the UART bridge (`esp-println` `uart`), not USB-Serial-JTAG.
 - Wi-Fi init starts the scheduler, so there is no second `esp_rtos::start`: the ring starts after init and is dark for a few hundred ms.
 - `ESP_HAL_CONFIG_ENSURE_MAIN_STACK_MINIMUM=24576` is exported by the `*-hal` recipes only; the link fails if the main stack is smaller.
-- The hal provisioning store writes raw flash in the NVS area, not the NVS format, so switching tiers on one board needs re-provisioning.
+- Since network 0.10.0 both tiers keep their records in `nvs` in ESP-IDF's format, so the `ddi-lab` and `fleet` images replace each other by DDI and keep the provisioning; a board provisioned by v0.4.0 needs `just erase-nvs` once.
 - Accepted limitation, as on the IDF tier: the open SoftAP portal exposes the build-time prefill and lets anyone in range claim the device.
-- Returning a board from the hal image to the IDF A/B firmware needs a full `just flash`, since the hal image uses espflash's default partition table.
+- Returning a board from the default hal image to the IDF A/B firmware needs a full `just flash`, since that image uses espflash's default partition table; the `fleet` image uses `partitions.csv`.
 
 ## Open Questions
 
@@ -67,7 +67,8 @@ Missing upstream pieces become feature requests to the upstream repository, or c
   - Not for M2: log the reason, retry every 5 s, recover with `just erase-flash`.
 - [x] Does `FactoryResetRequested` need an erase path?
   - Upstream gap: M2 only resets.
-- [ ] When does upstream plan an esp-hal port of the OTA consumer runtime (blocks M5)?
+- [x] When does upstream plan an esp-hal port of the OTA consumer runtime (blocks M5)?
+  - Answered: rustyfarian-network 0.10.0 ships the esp-hal DDI client, adopted for v0.5.0.
 
 ## State
 
@@ -88,14 +89,16 @@ Missing upstream pieces become feature requests to the upstream repository, or c
   - Passed on the C3 2026-10-31: AP `Rustyfarian-XXXX` with portal name `rgb-clock`, pairing ring, BOOT short press keeps the record, 3 s hold erases it, provision/commit/reboot into the face.
   - Boot now logs `Showing fixed time 12:34:56`.
   - Observed: two or three hitches in the rainbow while Wi-Fi connects (radio bring-up shares the one executor); cosmetic, recheck when M3 lands.
-- [ ] M3 — MQTT tick
-  - Implemented 2026-11-05 through the shared `clock-app` (ADR-006, `one-clock-app-two-tiers-v1.md`); awaits the C3 hardware run.
+- [x] M3 — MQTT tick
+  - Implemented 2026-11-05 through the shared `clock-app` (ADR-006, `one-clock-app-two-tiers-v1.md`).
+  - Passed on the C3 2026-12-11 in the `fleet` image: mqtts tick from a broker given as a DNS name, steady hands with the ring write that reports the driver result.
 - [ ] M4 — C6 arm
-- [ ] M5 — OTA
+- [x] M5 — OTA (the `fleet` image)
   - 2026-12-05, prepared without upstream: the version override, the `hal_c3_rgb_clock` bundle, and a pending image that resets instead of hanging.
-  - Open: the DDI client and the records in `nvs` on both tiers (rustyfarian-network 0.10.0, `esp-nvs`), `flash-hal` on `partitions.csv`.
-  - Hardware checks open, bench part only: a USB-flashed boot stays quiet about the slot state, a hand-activated pending slot rolls back, a provoked panic resets after 3 s.
-- [ ] Documentation updated (README, AGENTS.md, CHANGELOG)
+  - Done with network 0.10.0: the upstream esp-hal DDI client, the records of both tiers in `nvs`, and `flash-hal-fleet` on `partitions.csv` with a rollback bootloader.
+  - Passed on the C3: the tier switch ESP-IDF to esp-hal to ESP-IDF by DDI (2026-12-09), a no-tick update rolled back at the deadline and a normal one marked valid (2026-12-11).
+  - Still open, bench part only: a provoked panic resets after 3 s.
+- [x] Documentation updated (README, AGENTS.md, CHANGELOG; 2026-12-11 for v0.5.0)
 
 ## Session Log
 
@@ -120,3 +123,4 @@ Missing upstream pieces become feature requests to the upstream repository, or c
 - 2026-11-27 — Dropped the local IPv4-only broker check; network 0.8.0 resolves DNS names; awaits a C3 run with a hostname broker
 - 2026-12-05 — M5 groundwork (fleet R24a): `FIRMWARE_VERSION_OVERRIDE` on the esp-hal build, the esp-hal bundle, and no hang of a pending image; host, hal and IDF gates passed, nothing run on a board.
 - 2026-12-06 — The two shared partition rows are taken out again: upstream keeps the records of both tiers in `nvs` through `esp-nvs` (its ADR 029), so no new rows and no table write are needed.
+- 2026-12-11 — M3 and M5 passed on the C3 for v0.5.0 (fresh-tick health check, rollback, honest ring write); M4 (C6) stays open.

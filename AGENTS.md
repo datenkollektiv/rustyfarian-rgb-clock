@@ -6,7 +6,7 @@
 
 ESP32-C6 and ESP32-C3 (RISC-V) firmware that displays time using 12 WS2812 NeoPixel LEDs arranged as a clock face.
 Time is received via MQTT; the real goal is validating a three-tier embedded testing pyramid (host tests → Wokwi simulation → hardware-in-the-loop) for future Rustyfarian projects.
-Current stable release: v0.4.0.
+Current stable release: v0.5.0.
 
 ## Architecture
 
@@ -34,7 +34,7 @@ External crates (from crates.io, path-patched locally via `[patch.crates-io]` in
 First-time setup:
 
 ```sh
-cp .env.example .env   # optional portal prefill: WIFI_SSID, MQTT_HOST, MQTT_PORT, MQTT_USER; DDI_BASE_URL is required by ddi-lab builds; FLEET_MQTT_HOST and NTP_SERVER by ddi-lab and esp-hal fleet builds
+cp .env.example .env   # optional portal prefill: WIFI_SSID, MQTT_HOST, MQTT_PORT, MQTT_USER; DDI_BASE_URL, FLEET_MQTT_HOST and NTP_SERVER are required by ddi-lab and esp-hal fleet builds
 ```
 
 All operations go through `just` — run `just --list` to see all recipes:
@@ -74,7 +74,7 @@ just bench c6
 just bench-submit c3-mini1 idf_c3_rgb_clock
 ```
 
-Bare-metal esp-hal clock (ESP32-C3 only, no OTA). These recipes use the `esp` toolchain (`cargo +esp`, installed with `espup`) and default to the `c3` chip argument:
+Bare-metal esp-hal clock (ESP32-C3 only; OTA only in the `fleet` image below). These recipes use the `esp` toolchain (`cargo +esp`, installed with `espup`) and default to the `c3` chip argument:
 
 ```sh
 just check-hal c3    # type-check for riscv32imc-unknown-none-elf
@@ -87,7 +87,8 @@ just clean-hal       # remove the hal target directory
 ```
 
 The hal crate is `crates/rustyfarian-esp-hal-rgb-clock`; it is not a workspace default member, so bare `cargo` and the IDF recipes stay on the ESP-IDF target.
-The opt-in `fleet` feature builds the esp-hal fleet image (mqtts to the broker compiled in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`, SNTP from `NTP_SERVER`, the nudge topic logged; [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md)).
+The opt-in `fleet` feature builds the esp-hal fleet image (mqtts to the broker compiled in from `FLEET_MQTT_HOST` and `FLEET_MQTT_PORT`, SNTP from `NTP_SERVER`, DDI updates from `DDI_BASE_URL` with the health check and rollback, a nudge that wakes the DDI client; [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md)).
+Its health check passes only on a fresh tick drawn on the ring (`clock_pure::HEALTH_TICK_WINDOW_MS`), as on the ESP-IDF tier; `just flash-hal-fleet` and `save-image-hal-fleet` require the IDF-built bootloader with rollback.
 Its recipes are these; they need CMake and a clang with the riscv32 back end, which `scripts/esp-clang.sh path` and `scripts/esp-clang.sh cmake` locate and check.
 The check recipes fall back to the placeholders `mqtt.invalid` and `ntp.invalid` when `FLEET_MQTT_HOST` or `NTP_SERVER` is unset.
 

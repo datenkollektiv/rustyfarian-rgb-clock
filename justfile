@@ -755,6 +755,30 @@ doctor:
 ramdisk action *args:
     @scripts/ramdisk.sh "{{ action }}" {{ args }}
 
+# ── Release (release-plan.md; cut from origin/main) ──────────────────────────
+
+# write the GitHub release notes of a version to tmp/release-notes-<version>.md: `## v<version>` and its CHANGELOG entry
+[group("release")]
+release-notes version:
+    scripts/release.sh notes '{{ version }}'
+
+# create the signed tag v<version> on origin/main and push it, after checking its Cargo.toml version, CHANGELOG entry and that the tag is new (DRY_RUN=1 prints the git commands)
+[confirm]
+[group("release")]
+release-tag version:
+    scripts/release.sh tag '{{ version }}'
+
+# check that the tag v<version> on origin is signed and points at origin/main (read-only)
+[group("release")]
+release-verify version:
+    scripts/release.sh verify '{{ version }}'
+
+# delete the tag v<version> on origin and locally; the GitHub release page is deleted by hand (DRY_RUN=1 prints the git commands)
+[confirm]
+[group("release")]
+release-rollback version:
+    scripts/release.sh rollback '{{ version }}'
+
 # ── CI jobs ──────────────────────────────────────────────────────────────────
 #
 # Each GitHub Actions job runs exactly one of these (rustyfarian-ci conventions).

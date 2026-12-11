@@ -61,6 +61,7 @@ If the key is wrong, Cargo silently uses the published crates.io version instead
 Cargo merges every `.cargo/config.toml` from the working directory up to the filesystem root, so a scratch project under `tmp/` also gets `build.target`, `[env]` and `[unstable]` from the repo root.
 A deeper config can repoint a patch entry to another path, but no syntax deletes it, so a build in `tmp/` still uses the sibling repo while the root patch is set.
 Fix: build scratch variants in place and restore the files afterwards, or work outside the repo tree; `cargo -Zunstable-options config get patch` shows the merged value (verified 2026-11-29).
+A `git worktree` of an older tag under `tmp/` hits the same merge: both configs' `rustflags` arrays are concatenated, so the esp-hal link gets `-Tlinkall.x` twice and fails with `memory.x: region 'ICACHE' already defined` (2026-12-11, v0.4.0 worktree); put the worktree beside the repo (`git worktree add ../rgb-clock-v040 v0.4.0`).
 
 **`cargo deny` flags advisories on crates this firmware never compiles, because it scans the whole `Cargo.lock`, not the enabled-feature graph.**
 `RUSTSEC-2023-0089` (`atomic-polyfill` unmaintained) fails `just deny` even though it sits behind the network crate's `lora` feature (`atomic-polyfill → heapless 0.7 → lorawan-device → juggler`), which we never enable (`features = ["wifi", "mqtt", "provisioning"]`).
@@ -320,7 +321,12 @@ On esp-hal `GET /status` answers with the portal page, not with a JSON status as
 The 0.9 provisioning store kept its old TLV record at `0x9000`/`0x6000`, the `nvs` offset; network 0.10 mounts `nvs` in ESP-IDF's format, refuses that record as `Unreadable::Foreign` and never migrates it (upstream ADR 029).
 Upstream characterises exactly this layout in `today_a_0_9_0_store_at_the_nvs_offset_is_refused_and_an_nvs_erase_clears_it`; the firmware never erases a refused store, so the loop needs a cable.
 Fix (2026-12-11): `just erase-nvs` erases only the `nvs` row (same offset in `partitions.csv` and espflash's default table) and keeps the portal PSK, then provision again over the portal; `erase-flash` would remove the PSK too.
-Expected from the upstream test, not yet seen on a board.
+The pure refusal is characterised upstream but not yet seen on a board.
+Seen on the C3 on 2026-12-11: a v0.4.0 board whose `nvs` still held ESP-IDF NVS pages from earlier 0.10 images is accepted instead, logs `Not provisioned — entering SoftAP provisioning` and opens the portal (upstream's `today_an_old_tlv_record_beside_valid_nvs_pages_is_left_alone_…`); the v0.4.0 record, credentials included, stays on flash until `just erase-nvs`.
+
+**An esp-hal fleet image provisioned with an empty MQTT password stays on the rainbow: `ERROR - Provisioned record has no MQTT password; the fleet broker has no anonymous access`.**
+Wi-Fi, SNTP and DDI come up, but the image never builds its MQTT session, so no tick arrives; `portal-submit` saves an empty password when the prompt is skipped (2026-12-11, v0.5.0 acceptance).
+Fix: BOOT re-entry (the slot must be `Valid`), then submit again with the password of the device's broker account and the DDI token, for example with the `PORTAL_*` values from the SOPS dotenv through `sops exec-env`.
 
 ---
 
