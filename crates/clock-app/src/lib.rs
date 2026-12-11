@@ -35,6 +35,10 @@ pub trait RingPort {
 
     /// Writes one frame to the ring.
     ///
+    /// Returns `Ok` only once the frame has reached the LEDs.
+    /// An implementation that merely queues the frame for another task must not report success.
+    /// `Hooks::tick_rendered` fires on `Ok`, and the OTA health policy on both tiers reads it.
+    ///
     /// # Errors
     ///
     /// Returns the driver error when the frame cannot be written.
@@ -259,7 +263,7 @@ fn report(diagnostics: Option<fn(&str)>, when: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
     use core::future::Future;
     use core::task::Poll;
     use embassy_futures::poll_once;
@@ -308,6 +312,26 @@ mod tests {
         fn show(&mut self, _pixels: &[RGB8; LED_COUNT]) -> Result<(), Self::Error> {
             *self.writes.borrow_mut() += 1;
             Err(())
+        }
+    }
+
+    /// A ring that writes until told to fail; counts every attempt.
+    #[derive(Default)]
+    struct FlakyRing {
+        fail: Rc<Cell<bool>>,
+        writes: Rc<RefCell<u32>>,
+    }
+
+    impl RingPort for FlakyRing {
+        type Error = ();
+
+        fn show(&mut self, _pixels: &[RGB8; LED_COUNT]) -> Result<(), Self::Error> {
+            *self.writes.borrow_mut() += 1;
+            if self.fail.get() {
+                Err(())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -519,6 +543,31 @@ mod tests {
 
         poll(&mut app);
         let before = *writes.borrow();
+        mqtt.deliver(TICK, br#"{"hour":3,"minute":15,"second":30}"#);
+        mqtt.deliver(TICK, br#"{"hour":3,"minute":15,"second":31}"#);
+        poll(&mut app);
+        assert_eq!(*writes.borrow(), before + 2, "both ticks reached the ring");
+        assert_eq!(*rendered.borrow(), 0);
+    }
+
+    #[test]
+    fn healthy_rainbow_does_not_hide_a_broken_tick_path() {
+        let _serial = serialised();
+        let link = MockLink::new();
+        let mqtt = MockMqttClient::new();
+        let mut ring = FlakyRing::default();
+        let fail = ring.fail.clone();
+        let writes = ring.writes.clone();
+        let rec = Recorder::default();
+        let rendered = rec.rendered.clone();
+        let fut = run(&link, &mqtt, &mut ring, rec, cfg());
+        let mut app = pin!(fut);
+
+        poll(&mut app);
+        let before = *writes.borrow();
+        assert!(before > 0, "the rainbow was drawn");
+
+        fail.set(true);
         mqtt.deliver(TICK, br#"{"hour":3,"minute":15,"second":30}"#);
         mqtt.deliver(TICK, br#"{"hour":3,"minute":15,"second":31}"#);
         poll(&mut app);

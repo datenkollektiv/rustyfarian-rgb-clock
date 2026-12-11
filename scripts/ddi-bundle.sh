@@ -14,7 +14,7 @@ set -euo pipefail
 #   <name>.bin.version   the version
 #   <name>.bin.chip      the espflash chip name, e.g. esp32c6 (esp32c3 for hal_c3_rgb_clock)
 # <name> is <example>-v<version>, or <example>-unhealthy-v<version> for the demo
-# image (idf tier only; the hal tier refuses the demo image). There is no <name>.bin.sig:
+# image (idf tier only; the hal tier has no demo image, `TICK_TOPIC_OVERRIDE` builds a no-tick one). There is no <name>.bin.sig:
 # the fleet's ingest refuses one until image signing exists.
 #
 # Before the sidecars are written the image is checked the way the fleet server
@@ -28,7 +28,7 @@ set -euo pipefail
 # Environment:
 #   DDI_VARIANT=lab|unhealthy   lab (default) builds `--features ddi-lab`; unhealthy
 #                               builds the demo image that never passes its health check
-#                               (idf tier only: the hal tier refuses it, its DDI client is not in the image yet)
+#                               (idf tier only: the hal tier refuses it; TICK_TOPIC_OVERRIDE builds a no-tick hal image)
 #   HAL_TARGET_DIR=<dir>        hal tier: the cargo target dir of the esp-hal build (default target/hal);
 #                               the ddi-bundle just recipe passes the justfile's hal_dir
 #   TICK_TOPIC_OVERRIDE=<topic> read by build.rs: the image subscribes to that topic

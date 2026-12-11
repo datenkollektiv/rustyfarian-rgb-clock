@@ -22,7 +22,10 @@ Draft of 2026-11-12, derived from the `v0.2.0` release; confirm before the first
 - [ ] `just ci` passes (format, partitions, flash-script tests, deny, check, clippy, tests).
 - [ ] `just build idf_c6_rgb_clock`, `just build idf_c3_rgb_clock`, `just build-unhealthy`, `just build-hal c3` and `just image-check` pass.
 - [ ] `just build-lab` passes; the `ddi-lab` image is for lab boards and is never a release image.
+- [ ] `just verify-hal-fleet c3`, `just build-hal-fleet c3` and `just image-check-hal c3` pass (the esp-hal fleet image fits both OTA slots).
 - [ ] Hardware run on every image the release ships, per the open feature docs' `gate: hardware` notes.
+  - An esp-hal board provisioned by the previous release takes the new image over USB, recovers with `just erase-nvs` and provisions again with its PSK.
+  - An esp-hal fleet update that draws no tick (`TICK_TOPIC_OVERRIDE`) rolls back at the 120 s deadline; a normal one is marked valid.
 - [ ] `CHANGELOG.md` `[Unreleased]` covers every commit since the last tag.
 - [ ] `pre-release-checklist.md` security and hygiene items pass.
 - [ ] Working tree clean, release branch merged to `main`.

@@ -4,7 +4,9 @@
 # The remote bench takes merged images only (bootloader at 0x0, table at 0x8000). This writes
 # the same layout as `flash-hal.sh --ota-table`: the IDF-built bootloader, partitions.csv and
 # the app in ota_0. It stops without an IDF-built bootloader, because espflash's bundled one
-# may not boot these boards. The image ends with the app, so it never reaches the portal PSK
+# may not boot these boards, and on one built without rollback (lib.sh
+# check_bootloader_rollback), which could not roll back a failed DDI update.
+# The image ends with the app, so it never reaches the portal PSK
 # sector, and it holds no password or token. Touches no board.
 set -euo pipefail
 
@@ -32,7 +34,8 @@ if [ -z "$bl" ]; then
     printf 'Error: no IDF-built %s bootloader found; run `just build idf_%s_rgb_clock` once.\n' "$chip" "$chip" >&2
     exit 1
 fi
-printf 'Using IDF bootloader %s\n' "$bl"
+check_bootloader_rollback "$bl" "just clean-idf && just build idf_${chip}_rgb_clock" || exit 1
+printf 'Using IDF bootloader (rollback enabled) %s\n' "$bl"
 
 mkdir -p "$(dirname "$image")"
 rm -f "$image"

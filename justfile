@@ -98,7 +98,7 @@ _default:
 
 # read-only, offline, host-only gate: partition and script suites, format check, host clippy and tests
 [group("composite")]
-verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests firmware-version-tests trust-anchor-tests portal-psk-tests wokwi-check-tests fmt-check clippy-pure test
+verify: partition-check partition-check-tests partition-espflash-check flash-image-tests save-image-tests hal-flash-tests erase-nvs-tests ddi-bundle-tests tick-topic-tests clock-floor-tests firmware-version-tests trust-anchor-tests portal-psk-tests wokwi-check-tests fmt-check clippy-pure test
 
 # device gate: check and lint the ESP-IDF firmware for the C6 target (default, `ddi-lab` and the unhealthy demo feature)
 [group("composite")]
@@ -173,6 +173,16 @@ flash-image-tests:
 [group("build")]
 save-image-tests:
     @scripts/save-image-tests.sh
+
+# run the hardware-free regression suite for the esp-hal fleet flash paths (fake espflash; rollback bootloader guard of flash-hal --ota-table and save-image-hal)
+[group("build")]
+hal-flash-tests:
+    @scripts/hal-flash-tests.sh
+
+# run the hardware-free regression suite for scripts/erase-nvs.sh (fake espflash; nvs-only erase, port and table guards)
+[group("build")]
+erase-nvs-tests:
+    @scripts/erase-nvs-tests.sh
 
 # run the build-free regression suite for scripts/ddi-bundle.sh (fake espflash; version, chip-id, size and leftover-file guards)
 [group("build")]
@@ -295,6 +305,12 @@ monitor-log file *args:
 erase-flash:
     scripts/espflash.sh --require-port erase-flash
     printf 'Next: just flash, then just write-portal-psk (the erase removed the portal PSK)\n'
+
+# erase only the nvs partition: the stored Wi-Fi/MQTT config and OTA records go, the portal PSK and the apps stay (refuses an ambiguous port; DRY_RUN=1 touches nothing)
+[confirm]
+[group("flash")]
+erase-nvs:
+    scripts/erase-nvs.sh
 
 # migrate a board flashed before portal_psk existed: write partitions.csv to 0x8000 over USB (keeps NVS and both app slots)
 [confirm]
@@ -755,7 +771,7 @@ ci-clippy: clippy-pure
 
 # CI job: partition table, partition-validator, flash-script and tick-topic suites, then host tests
 [group("ci")]
-ci-test: partition-check partition-check-tests flash-image-tests save-image-tests ddi-bundle-tests tick-topic-tests clock-floor-tests firmware-version-tests trust-anchor-tests portal-psk-tests wokwi-check-tests test
+ci-test: partition-check partition-check-tests flash-image-tests save-image-tests hal-flash-tests erase-nvs-tests ddi-bundle-tests tick-topic-tests clock-floor-tests firmware-version-tests trust-anchor-tests portal-psk-tests wokwi-check-tests test
 
 # CI job: cargo-deny licenses, advisories, bans and sources
 [group("ci")]

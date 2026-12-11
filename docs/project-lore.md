@@ -316,6 +316,12 @@ The re-entry prompt is printed only at boot and only when the running slot is no
 Wait for `[ota] image <version> is healthy; the slot is marked valid`, press RESET, then BOOT briefly (2026-12-09, esp-hal 0.4.13 on a C3: `Running slot OTA state: Valid`, then the prompt).
 On esp-hal `GET /status` answers with the portal page, not with a JSON status as on ESP-IDF.
 
+**An esp-hal board provisioned by rgb-clock v0.4.0 resets every 3 s after a USB flash of a network 0.10 image, with `Failed to open the NVS partition`.**
+The 0.9 provisioning store kept its old TLV record at `0x9000`/`0x6000`, the `nvs` offset; network 0.10 mounts `nvs` in ESP-IDF's format, refuses that record as `Unreadable::Foreign` and never migrates it (upstream ADR 029).
+Upstream characterises exactly this layout in `today_a_0_9_0_store_at_the_nvs_offset_is_refused_and_an_nvs_erase_clears_it`; the firmware never erases a refused store, so the loop needs a cable.
+Fix (2026-12-11): `just erase-nvs` erases only the `nvs` row (same offset in `partitions.csv` and espflash's default table) and keeps the portal PSK, then provision again over the portal; `erase-flash` would remove the PSK too.
+Expected from the upstream test, not yet seen on a board.
+
 ---
 
 ## Host Script Tests
