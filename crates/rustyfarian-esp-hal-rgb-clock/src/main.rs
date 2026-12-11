@@ -30,11 +30,14 @@ use clock_app::Hooks;
 use clock_app::{ClockAppConfig, RingPort};
 use clock_pure::portal_psk::{parse_psk_record, RECORD_LEN};
 use clock_pure::SlotKind;
-use core::convert::Infallible;
+use core::cell::RefCell;
 #[cfg(feature = "fleet")]
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_executor::{SpawnError, SpawnToken, Spawner};
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
+use embassy_sync::{
+    blocking_mutex::{raw::CriticalSectionRawMutex, Mutex},
+    signal::Signal,
+};
 #[cfg(feature = "fleet")]
 use embassy_time::Instant;
 use embassy_time::{Duration, Ticker, Timer};
@@ -54,7 +57,10 @@ use rgb::RGB8;
 #[cfg(feature = "fleet")]
 use rustyfarian_esp_hal_network::mqtt::TrustAnchor;
 use rustyfarian_esp_hal_network::mqtt::{MqttBuilder, MqttConfig, MqttRunner, QoS};
-use rustyfarian_esp_hal_network::nvs::{NvsHardware, NvsPartition, NvsProtection, SharedFlash};
+use rustyfarian_esp_hal_network::nvs::{
+    NvsClass, NvsHardware, NvsOpenError, NvsOpenRefusal, NvsPartition, NvsProtection, SharedFlash,
+    Unreadable,
+};
 #[cfg(feature = "fleet")]
 use rustyfarian_esp_hal_network::ota::ddi::{
     open_records, DdiHandle, DdiNudge, DdiRunner, DdiRuntime, DdiSettings, DdiToken,
@@ -70,7 +76,9 @@ use rustyfarian_esp_hal_network::provisioning::{
 use rustyfarian_esp_hal_network::wifi::{
     link_task, AsyncWifiHandle, WiFiConfig, WiFiConfigExt, WiFiManager, WifiPowerSave,
 };
-use rustyfarian_esp_hal_ws2812::{buffer_size, Ws2812RmtBlocking, RMT_CLK_DIV};
+use rustyfarian_esp_hal_ws2812::{
+    buffer_size, Error as RingDriverError, Ws2812RmtBlocking, RMT_CLK_DIV,
+};
 use static_cell::StaticCell;
 
 #[cfg(feature = "fleet")]
@@ -196,25 +204,66 @@ enum RingMode {
     /// Slow red pulse: no portal PSK is written, so the portal stays closed.
     NoPsk,
     Connecting,
-    /// One finished frame from the shared clock app.
-    Frame([RGB8; LED_COUNT]),
+    /// The shared clock app draws through `HalRing::show`; `ring_task` only waits for the next mode.
+    App,
 }
 
 static RING_MODE: Signal<CriticalSectionRawMutex, RingMode> = Signal::new();
 
 type Ring = Ws2812RmtBlocking<'static, RMT_BUFFER>;
 
-/// Pushes a frame to the ring; driver errors are logged, never fatal.
+/// The ring driver, shared by `ring_task` (animations) and `HalRing` (clock frames).
+///
+/// Installed once by `main` before `ring_task` is spawned.
+/// Both users run on the one cooperative embassy executor and nothing awaits while the cell is
+/// borrowed, so the `RefCell` cannot be double-borrowed.
+static RING: Mutex<CriticalSectionRawMutex, RefCell<Option<Ring>>> = Mutex::new(RefCell::new(None));
+
+/// Why a frame did not reach the LEDs.
+enum RingError {
+    /// The RMT driver rejected or failed the write.
+    Driver(RingDriverError),
+    /// `main` has not installed the driver yet.
+    NoRing,
+}
+
+/// Written by hand: a derived `Debug` does not count as reading the driver error.
+impl core::fmt::Debug for RingError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Driver(e) => write!(f, "driver: {:?}", e),
+            Self::NoRing => f.write_str("no ring installed"),
+        }
+    }
+}
+
+/// Writes a frame to the ring and returns the driver result.
+///
 /// The default `LongFramePolicy::CriticalSection` masks this multi-LED frame, so interrupts
 /// (Wi-Fi above all) cannot delay the RMT refill past its ~30 µs deadline (bug 002).
-fn show(ring: &mut Ring, pixels: &[RGB8; LED_COUNT]) {
-    if let Err(e) = ring.set_pixels_slice(pixels.as_slice()) {
+/// The driver is taken out of `RING` for the write and put back after it, so only the driver's
+/// own critical section masks interrupts, as before; nothing awaits in between, and both
+/// writers run on the one cooperative executor of the single-core C3.
+fn write_frame(pixels: &[RGB8; LED_COUNT]) -> Result<(), RingError> {
+    let Some(mut ring) = RING.lock(|cell| cell.borrow_mut().take()) else {
+        return Err(RingError::NoRing);
+    };
+    let result = ring
+        .set_pixels_slice(pixels.as_slice())
+        .map_err(RingError::Driver);
+    RING.lock(|cell| *cell.borrow_mut() = Some(ring));
+    result
+}
+
+/// Writes an animation frame; a failed write is logged, never fatal.
+fn show(pixels: &[RGB8; LED_COUNT]) {
+    if let Err(e) = write_frame(pixels) {
         log::warn!("LED update failed: {:?}", e);
     }
 }
 
 /// Runs the rainbow until another mode is requested.
-async fn run_rainbow(ring: &mut Ring) -> RingMode {
+async fn run_rainbow() -> RingMode {
     let Some(mut rainbow) = clock_app::rainbow_effect() else {
         log::warn!("Rainbow setup failed");
         return RING_MODE.wait().await;
@@ -231,7 +280,7 @@ async fn run_rainbow(ring: &mut Ring) -> RingMode {
             log::warn!("Rainbow update failed: {:?}", e);
             return RING_MODE.wait().await;
         }
-        show(ring, &buffer);
+        show(&buffer);
         ticker.next().await;
     }
 }
@@ -239,7 +288,7 @@ async fn run_rainbow(ring: &mut Ring) -> RingMode {
 /// Runs a provisioning-style pulse until another mode is requested.
 ///
 /// `no_psk` picks the red no-PSK pulse over the amber pairing pulse; the label names it in the logs.
-async fn run_pulse(ring: &mut Ring, no_psk: bool) -> RingMode {
+async fn run_pulse(no_psk: bool) -> RingMode {
     let (effect, label) = if no_psk {
         (clock_app::no_psk_pulse_effect(), "No-PSK")
     } else {
@@ -261,36 +310,39 @@ async fn run_pulse(ring: &mut Ring, no_psk: bool) -> RingMode {
             log::warn!("{label} pulse update failed: {:?}", e);
             return RING_MODE.wait().await;
         }
-        show(ring, &buffer);
+        show(&buffer);
         ticker.next().await;
     }
 }
 
-/// The shared clock app's ring: hands each frame to `ring_task`, which owns the driver.
+/// The shared clock app's ring: writes each frame to the driver itself.
+///
+/// `show` returns the driver result, so a failed write is never a rendered tick;
+/// the fleet health policy relies on this (`clock-app` calls `tick_rendered` only on `Ok`).
 struct HalRing;
 
 impl RingPort for HalRing {
-    type Error = Infallible;
+    type Error = RingError;
 
     fn show(&mut self, pixels: &[RGB8; LED_COUNT]) -> Result<(), Self::Error> {
-        RING_MODE.signal(RingMode::Frame(*pixels));
-        Ok(())
+        // Stops a running animation before its next frame can draw over the face.
+        RING_MODE.signal(RingMode::App);
+        write_frame(pixels)
     }
 }
 
-/// Owns the ring; the mode switch happens between frames.
+/// Runs the boot and status animations; the mode switch happens between frames.
+///
+/// In `RingMode::App` it only waits: the clock app draws through `HalRing::show`.
 #[embassy_executor::task]
-async fn ring_task(mut ring: Ring) -> ! {
+async fn ring_task() -> ! {
     let mut mode = RingMode::Rainbow;
     loop {
         mode = match mode {
-            RingMode::Rainbow | RingMode::Connecting => run_rainbow(&mut ring).await,
-            RingMode::Pairing => run_pulse(&mut ring, false).await,
-            RingMode::NoPsk => run_pulse(&mut ring, true).await,
-            RingMode::Frame(pixels) => {
-                show(&mut ring, &pixels);
-                RING_MODE.wait().await
-            }
+            RingMode::Rainbow | RingMode::Connecting => run_rainbow().await,
+            RingMode::Pairing => run_pulse(false).await,
+            RingMode::NoPsk => run_pulse(true).await,
+            RingMode::App => RING_MODE.wait().await,
         };
     }
 }
@@ -627,13 +679,25 @@ async fn main(spawner: Spawner) {
     let pending = slot == SlotKind::Pending;
     let reentry = clock_pure::reentry_allowed(slot, psk.is_some());
     // The one NVS open of the boot, after the heap exists and before anything else touches
-    // the store. A refusal is fatal and never erased by the firmware. A board that ran this image
-    // before 0.10.0 holds its old provisioning record inside `nvs`, which upstream probably
-    // refuses as foreign (untested): erase `nvs` once on such a board, then provision again.
+    // the store. A refusal is fatal and never erased by the firmware. A board provisioned by an
+    // image on network 0.9 (rgb-clock v0.4.0) holds its old record inside `nvs`, which upstream
+    // refuses as foreign (`today_a_0_9_0_store_at_the_nvs_offset_is_refused_and_an_nvs_erase_clears_it`):
+    // the operator runs `just erase-nvs` once over USB, which keeps the portal PSK, then
+    // provisions again.
     let nvs = match NvsPartition::open(NvsHardware::new(flash), NvsProtection::Plaintext) {
         Ok(nvs) => nvs,
         Err(e) => {
             log::error!("Failed to open the NVS partition: {}", e);
+            if matches!(
+                e,
+                NvsOpenError::Refused(NvsOpenRefusal::Probe(NvsClass::Unreadable(
+                    Unreadable::Foreign
+                )))
+            ) {
+                log::error!(
+                    "A record from rgb-clock v0.4.0 or older (network 0.9) reads as foreign: run `just erase-nvs` once over USB (keeps the portal PSK), then provision again"
+                );
+            }
             reboot_after_error();
         }
     };
@@ -721,6 +785,7 @@ async fn main(spawner: Spawner) {
         }
     };
     let ring: Ring = Ws2812RmtBlocking::new(channel);
+    RING.lock(|cell| *cell.borrow_mut() = Some(ring));
 
     // The scheduler starts once per boot, here, after the BOOT window and the store load;
     // the Wi-Fi and portal entry points below are the `scheduler_running` variants (ADR 021).
@@ -729,7 +794,7 @@ async fn main(spawner: Spawner) {
     // The health dwell and deadline are counted from here.
     #[cfg(feature = "fleet")]
     let boot = Instant::now();
-    spawn_or_reboot(&spawner, "ring", ring_task(ring));
+    spawn_or_reboot(&spawner, "ring", ring_task());
 
     match provisioned {
         Some(cfg) => {

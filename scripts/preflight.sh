@@ -57,25 +57,10 @@ if [ -z "$bl" ]; then
     exit 1
 fi
 
-# The bootloader sits at <out>/build/bootloader/bootloader.bin and the sdkconfig it
-# was compiled from at <out>/sdkconfig. Checking that generated file — not
-# sdkconfig.defaults — is what proves rollback is compiled into THIS bootloader.
-# A cached build predating the setting still lets mark_valid() report success while
+# Rollback must be compiled into THIS bootloader (its generated sdkconfig, see lib.sh);
+# a cached build predating the setting still lets mark_valid() report success while
 # rollback is inert, which is the failure this guard exists to prevent.
-sdkconfig="${bl%/build/bootloader/bootloader.bin}/sdkconfig"
-if [ ! -f "$sdkconfig" ]; then
-    printf 'Error: no generated sdkconfig beside the bootloader (looked for %s).\n' "$sdkconfig" >&2
-    printf 'Run `just clean-idf && just build` to regenerate the ESP-IDF build tree.\n' >&2
-    exit 1
-fi
-if ! grep -qx 'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' "$sdkconfig"; then
-    printf 'Error: the selected bootloader was built WITHOUT rollback enabled.\n' >&2
-    printf '  bootloader: %s\n' "$bl" >&2
-    printf '  sdkconfig:  %s\n' "$sdkconfig" >&2
-    printf 'OTA rollback would be silently inert — mark_valid() would still succeed.\n' >&2
-    printf 'Run `just clean-idf && just build`, then retry.\n' >&2
-    exit 1
-fi
+check_bootloader_rollback "$bl" 'just clean-idf && just build' || exit 1
 
 printf 'Preflight OK — app: %s\n' "$app" >&2
 printf 'Preflight OK — bootloader (rollback enabled): %s\n' "$bl" >&2

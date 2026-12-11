@@ -172,7 +172,8 @@ The ring gives no cue during the window; on a serial console the window opens wi
 The BOOT window exists only on a board with a portal PSK, so a board without one needs the PSK written first (see [Portal PSK](#portal-psk)).
 A `ddi-lab` image that is pending verification rolls back to the previous image without opening the portal or erasing the stored settings, so press BOOT again after that reboot.
 Then join the `Rustyfarian-XXXX` access point with the PSK, open the captive portal, and submit the new Wi-Fi + MQTT details.
-With a cable, `just erase-flash` clears the stored config and the PSK too.
+With a cable, `just erase-nvs` clears the stored config and keeps the PSK, so the next boot opens the portal; `just erase-flash` clears the PSK too.
+An esp-hal board provisioned by v0.4.0 needs `just erase-nvs` once after it is flashed with a newer release, because the newer network crate cannot read the old record; until then it resets every 3 s.
 
 The provisioning AP is WPA2-PSK with the per-device PSK, so the Wi-Fi and MQTT secrets never cross an open network.
 It comes up only when a PSK is written and no usable record is stored (or, on a `ddi-lab` image, no valid token), or after a BOOT press, and it is never exposed over the joined network.
@@ -181,7 +182,8 @@ See [ADR-008](docs/adr/008-per-device-portal-psk-partition.md) for the decision.
 
 ## Bare-metal esp-hal clock (ESP32-C3)
 
-The same clock also builds as a bare-metal `esp-hal` firmware for the ESP32-C3, next to the ESP-IDF firmware, which stays the default and the only build with OTA, and only in its `ddi-lab` image.
+The same clock also builds as a bare-metal `esp-hal` firmware for the ESP32-C3, next to the ESP-IDF firmware, which stays the default.
+OTA comes in two images: the ESP-IDF `ddi-lab` image and the esp-hal `fleet` image; the default images of both tiers have none.
 It needs the `esp` toolchain from `espup`, and the recipes take the chip as an argument (`c3` is the only one for now).
 
 ```sh
@@ -191,19 +193,21 @@ just run-hal c3
 The ring shows a rainbow at boot and the clock face from the first valid MQTT `tick` on, through the same shared clock app as the ESP-IDF firmware.
 
 The opt-in `fleet` feature builds the esp-hal fleet image: it talks mqtts to a broker compiled in from `FLEET_MQTT_HOST` (required) and `FLEET_MQTT_PORT` (default 8883), sets its wall clock over SNTP from `NTP_SERVER` (required), and never dials plain MQTT.
-Its `*-hal-fleet` recipes read these values from `.env` or the shell.
+It takes firmware updates from the DDI server at `DDI_BASE_URL` (required, `https://` with the tenant path), with the same health check and rollback as the ESP-IDF `ddi-lab` image (see [OTA updates](#ota-updates)).
+It trusts only the fleet root R1, read at build time from `FLEET_ROOT_CERT` (default: the git-ignored `certs/fleet-root-r1.crt`).
+Its `*-hal-fleet` recipes read these values from `.env` or the shell, and the build stops before compiling when one is missing.
 The fleet build compiles Mbed TLS from source, so it needs CMake and a clang with the riscv32 back end.
 
 ```sh
-just flash-hal-fleet c3
+FLEET_MQTT_HOST=<broker> NTP_SERVER=<ntp-host> DDI_BASE_URL=https://<lab-host>:<port>/DEFAULT just flash-hal-fleet c3
 ```
 
 - SoftAP provisioning, Wi-Fi station mode and BOOT-button portal re-entry were validated on the C3 with the earlier open AP.
 - The WPA2 portal and its per-device PSK still need a C3 hardware run.
 - MQTT time awaits a C3 hardware run, as does a broker given as a DNS name rather than an IPv4 address.
-- OTA is not in this tier yet.
-- The `fleet` image has no hardware run yet; its design is in [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md).
-- The two tiers use different partition tables and provisioning stores, so moving a board between them needs a full `just flash` and re-provisioning.
+- The `fleet` image runs on the C3 (design in [ADR-011](docs/adr/011-fleet-image-compiles-in-its-broker.md)): on 2026-12-09 one board went from the ESP-IDF `ddi-lab` image to the esp-hal `fleet` image and back over DDI, both marked valid, and kept its provisioning.
+- The `ddi-lab` and `fleet` images share `partitions.csv` and keep their records in `nvs` in ESP-IDF's format, so a board switches between them by a DDI update.
+- The default esp-hal image uses espflash's default table and has no OTA, so moving a board onto or off it needs a USB flash; a board provisioned by v0.4.0 then needs `just erase-nvs` once (see [Reprovisioning & recovery](#reprovisioning--recovery)).
 
 Design and milestones: [docs/features/esp-hal-clock-v1.md](docs/features/esp-hal-clock-v1.md).
 

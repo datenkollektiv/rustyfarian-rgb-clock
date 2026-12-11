@@ -46,6 +46,31 @@ find_idf_bootloader() {
     fi
 }
 
+# check_bootloader_rollback <bootloader.bin> <remedy>
+# Returns 0 when the sdkconfig esp-idf-sys generated beside <bootloader.bin> enables
+# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y; otherwise prints why, then "Run `<remedy>`",
+# and returns 1. The bootloader sits at <out>/build/bootloader/bootloader.bin and its
+# sdkconfig at <out>/sdkconfig. Checking that generated file — not sdkconfig.defaults —
+# is what proves rollback is compiled into THIS bootloader: a cached build predating the
+# setting still lets mark_valid() report success while rollback is inert.
+check_bootloader_rollback() {
+    local bl="$1" remedy="$2"
+    local sdkconfig="${bl%/build/bootloader/bootloader.bin}/sdkconfig"
+    if [ ! -f "$sdkconfig" ]; then
+        printf 'Error: no generated sdkconfig beside the bootloader (looked for %s).\n' "$sdkconfig" >&2
+        printf 'Run `%s` to regenerate the ESP-IDF build tree.\n' "$remedy" >&2
+        return 1
+    fi
+    if ! grep -qx 'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' "$sdkconfig"; then
+        printf 'Error: the selected bootloader was built WITHOUT rollback enabled.\n' >&2
+        printf '  bootloader: %s\n' "$bl" >&2
+        printf '  sdkconfig:  %s\n' "$sdkconfig" >&2
+        printf 'OTA rollback would be silently inert — mark_valid() would still succeed.\n' >&2
+        printf 'Run `%s`, then retry.\n' "$remedy" >&2
+        return 1
+    fi
+}
+
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # board_mac

@@ -6,6 +6,9 @@
 # 0x10000), not partitions.csv: the default hal image has no OTA.
 # `--ota-table` is for the fleet image, whose DDI runtime needs two OTA slots: it writes
 # partitions.csv, puts the app into ota_0 and erases otadata, so the bootloader starts ota_0.
+# It also requires the IDF-built bootloader with rollback compiled in (lib.sh
+# check_bootloader_rollback), as the ESP-IDF flash path does: espflash's bundled bootloader
+# cannot roll back a DDI update that fails its health check.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib.sh"
 
 if [ $# -lt 2 ]; then
-    printf 'Usage: %s <chip> <hal-target-dir> [idf-target-dir] [--monitor]\n' "$0" >&2
+    printf 'Usage: %s <chip> <hal-target-dir> [idf-target-dir] [--monitor|--ota-table]\n' "$0" >&2
     exit 2
 fi
 chip="$1"
@@ -37,7 +40,16 @@ elf="$hal_dir/$HAL_TARGET/release/rustyfarian-esp-hal-rgb-clock"
 
 bootloader_args=()
 bl="$(find_idf_bootloader "$IDF_TARGET" "$idf_dir")"
-if [ -n "$bl" ]; then
+if [ ${#table_args[@]} -gt 0 ]; then
+    # The fleet image is updated over DDI: no fallback to a bootloader without rollback.
+    if [ -z "$bl" ]; then
+        printf 'Error: no IDF-built %s bootloader found; the fleet image needs one with rollback. Run `just build idf_%s_rgb_clock` once.\n' "$chip" "$chip" >&2
+        exit 1
+    fi
+    check_bootloader_rollback "$bl" "just clean-idf && just build idf_${chip}_rgb_clock" || exit 1
+    printf 'Using IDF bootloader (rollback enabled) %s\n' "$bl"
+    bootloader_args=(--bootloader "$bl")
+elif [ -n "$bl" ]; then
     printf 'Using IDF bootloader %s\n' "$bl"
     bootloader_args=(--bootloader "$bl")
 else
